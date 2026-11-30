@@ -4,7 +4,7 @@ import { camera, captureFrame, flashShutter } from "./camera.js";
 import { selectedLanguage } from "./settings.js";
 import { addMemory, openConversation, recordTurn, saveHistory } from "./store.js";
 import { addTranscript, clearAnswerChips } from "./ui.js";
-import { dispatchPrompts, sendInterview, sendVoiceContext } from "./live/call.js";
+import { queueTurn, sendInterview, sendVoiceContext } from "./live/call.js";
 import { currentCall } from "./live/transport.js";
 
 const LOOK_MESSAGE_LENGTH = 2000;
@@ -97,7 +97,7 @@ async function uploadAttachment(conversation, item) {
 /** In a live call, files attached with nothing typed go to the call as soon as they finish uploading, so voice can ask about them. */
 export function shareWithCall(conversation) {
   const call = currentCall;
-  if (!call?.ready || call.history !== conversation || textRequest || message.value.trim()) return;
+  if (call?.link !== "live" || call.conversation !== conversation || textRequest || message.value.trim()) return;
   if (attachments.some(({ state }) => state === "uploading") || !attachments.some(({ state }) => state === "done")) return;
   void sendText("");
 }
@@ -280,7 +280,7 @@ export async function sendText(text) {
     const userText = text || describeAttachments(shared);
     addTranscript("user", userText, { attachments: shared });
     const turn = recordTurn(conversation, "user", userText, { attachments: shared });
-    if (currentCall?.ready) sendVoiceContext(currentCall, turn);
+    if (currentCall?.link === "live") sendVoiceContext(currentCall, turn);
     if (photo) {
       flashShutter();
       void uploadLibraryImage({ image: photo, source, kind: "look", prompt: text });
@@ -303,10 +303,9 @@ export async function sendText(text) {
       }
       if (textRequest !== request) return;
       const call = currentCall;
-      if (call?.ready && call.history === conversation) {
+      if (call?.link === "live" && call.conversation === conversation) {
         await sendInterview(call);
-        call.prompts.push({});
-        dispatchPrompts(call);
+        queueTurn(call, "share");
         setTextStatus();
         return;
       }
@@ -330,7 +329,7 @@ export async function sendText(text) {
     if (result.book && conversation.book?.id === result.book.id) conversation.book = null;
     addTranscript("assistant", result.text, result);
     const reply = recordTurn(conversation, "assistant", result.text, result);
-    if (currentCall?.ready) sendVoiceContext(currentCall, reply);
+    if (currentCall?.link === "live") sendVoiceContext(currentCall, reply);
     setTextStatus();
   } catch (error) {
     if (textRequest === request) setTextStatus(error.message, "error");

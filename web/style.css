@@ -358,7 +358,7 @@ h1, h2, h3, p { margin: 0; }
 .voice-orb i { width: 4%; height: 26%; border-radius: 999px; background: #dcffe9; opacity: .8; }
 .voice-orb i:nth-child(odd) { height: 15%; }
 .voice-orb i:nth-child(3) { height: 36%; }
-[data-voice-state="listening"] .voice-orb { animation: orb-listen 1.35s ease-out infinite; }
+[data-voice-state="hearing"] .voice-orb { animation: orb-listen 1.35s ease-out infinite; }
 [data-voice-state="speaking"] .voice-orb i { animation: orb-wave .65s ease-in-out infinite alternate; }
 .voice-orb i:nth-child(2n) { animation-delay: -.27s; }
 .voice-orb i:nth-child(3) { animation-delay: -.48s; }

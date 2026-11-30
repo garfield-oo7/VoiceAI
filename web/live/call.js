@@ -5,22 +5,25 @@ import { allowInterrupt, selectedLanguage, selectedPace, selectedTalkMode, selec
 import { openConversation, recordTurn } from "../store.js";
 import { addTranscript, clearAnswerChips, renderHistory } from "../ui.js";
 import { finishSpeech, followSpeech, listenSpeech, renderSpeech, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
-import { setCallActive, setStatus } from "./stage.js";
+import { render, setCallActive, setStatus } from "./stage.js";
 import { runTool } from "./tools.js";
 import {
   audioUnlock, currentCall, EVENT, ITEM, playSpeaker, refreshSoundOutputs, send, sendConversationItem, setCurrentCall,
-  setMicEnabled, speaker,
+  speaker,
 } from "./transport.js";
 
 const MIC_RESUME_DELAY_MS = 400;
+/** How long a voice candidate waits for its caption after the speech stops before it is dropped. */
+const CANDIDATE_CAPTION_MS = 1_200;
 const FILLER_TRANSCRIPTS = new Set(["uh", "um", "hmm", "hm", "you", "thank you", "thanks"]);
 // One-word answers to the book interview's confirm questions, in each supported language.
 const SHORT_ANSWERS = new Set(["yes", "yeah", "yep", "no", "nope", "ok", "对", "是", "好", "不", "行", "ya", "tak", "ஆம்", "சரி"]);
 /** How the voice interview's summary starts (the interview instructions ask for this phrase). */
 const BOOK_SUMMARY = /here['’]?s what i['’]?ll make/i;
 const VOICE_GREETING = 'Say one short greeting. In English, say "Hi! What would you like to talk about?"';
+/** Phases after which a turn never speaks again. */
+const FINISHED = new Set(["done", "dropped", "superseded"]);
 
-const status = document.querySelector("#status");
 const callButton = document.querySelector("#call");
 
 /** Chat's hand-off app.js registers at boot: files attached before the call opened go to it. */
@@ -58,7 +61,7 @@ export function isSpeechRequest(text, { interview = false } = {}) {
 
 /** Give a live voice call the book interview as a system message, so it asks the questions out loud. */
 export async function sendInterview(call) {
-  const book = call.history.book;
+  const book = call.conversation.book;
   if (!book?.looked) return;
   try {
     const response = await fetch(`${API.interview}/${encodeURIComponent(book.id)}`, { signal: call.abort.signal });
@@ -70,115 +73,239 @@ export async function sendInterview(call) {
   }
 }
 
-export function dispatchPrompts(call) {
-  if (currentCall !== call || !call.ready || call.responseId || call.waitingForResponse || call.toolStatus || call.hearingSpeech) return;
-  if (call.toolFollowUp) {
-    call.toolFollowUp = false;
-    requestResponse(call);
-    return;
-  }
-  const prompt = call.prompts.shift();
-  if (!prompt) return;
-  if (prompt.voiceTurn) {
-    sendCurrentFrame(call);
-  }
-  requestResponse(call, prompt.greeting ? { instructions: VOICE_GREETING } : undefined);
-}
-
-function requestResponse(call, response) {
-  call.waitingForResponse = send(call, { type: EVENT.createResponse, response });
-  if (call.waitingForResponse) setStatus("Thinking…");
-}
-
 export function sendVoiceContext(call, { role, text }) {
   return sendConversationItem(call, role, [{ type: role === "user" ? ITEM.text : ITEM.assistantText, text }]);
 }
 
-async function finishResponse(call, response) {
-  if (call.responseId === response.id) call.responseId = null;
-  if (response.status === "failed" || response.status === "incomplete") {
-    setStatus(response.status_details?.error?.message || "Sidekick's response was interrupted.", "error");
-  }
+function sendToolOutput(call, callId, output) {
+  send(call, { type: EVENT.createItem, item: { type: ITEM.toolOutput, call_id: callId, output: JSON.stringify(output) } });
+}
 
-  const tools = response.status === "completed"
-    ? (response.output ?? []).filter((item) => item.type === ITEM.toolCall && item.status !== "incomplete")
-    : [];
-  if (tools.length) {
-    call.toolStatus = tools.some(({ name }) => name === "lookup_current_info") ? "Checking the web…" : "Working on it…";
-    setStatus(call.toolStatus);
-    const outputs = await Promise.all(tools.map((item) => runTool(call, item)));
-    if (currentCall !== call) return;
-    call.toolStatus = null;
-    tools.forEach((item, index) => send(call, {
-      type: EVENT.createItem,
-      item: {
-        type: ITEM.toolOutput,
-        call_id: item.call_id,
-        output: JSON.stringify(outputs[index]),
-      },
-    }));
-    if (!call.responseId && !call.waitingForResponse) requestResponse(call);
-    return;
+/** Only this writes the mic track: muted by the user, guarded while Sidekick speaks, or (push to talk) not held. */
+function applyMic(call) {
+  const { ptt, held, userMuted, echoGuard } = call.mic;
+  for (const track of call.micStream?.getAudioTracks() ?? []) track.enabled = !userMuted && !echoGuard && (!ptt || held);
+}
+
+function newTurn(call, origin) {
+  const spoken = origin === "voice" || origin === "ptt";
+  return {
+    id: call.turnSeq++, origin, phase: spoken ? "hearing" : "settling", userItemId: null, userText: "",
+    stopped: !spoken, owes: !spoken, frameSent: false, tools: new Map(), abort: new AbortController(), sources: null,
+  };
+}
+
+function unfinished(turn) {
+  return Boolean(turn) && !FINISHED.has(turn.phase);
+}
+
+function heardSpeech(call, text) {
+  return isSpeechRequest(text, { interview: Boolean(call.conversation.book?.looked) });
+}
+
+/** A greeting or shared files: answered after the current turn, never over it. */
+export function queueTurn(call, origin) {
+  call.queue.push(newTurn(call, origin));
+  step(call);
+}
+
+/** Make `turn` the one turn allowed to speak, stopping the one before it. */
+function accept(call, turn) {
+  clearTimeout(turn.captionTimer);
+  if (call.heard === turn) call.heard = null;
+  call.notice = null;
+  if (call.turn === turn) return;
+  supersede(call, call.turn);
+  call.turn = turn;
+}
+
+function supersede(call, turn) {
+  if (!unfinished(turn)) return;
+  Object.assign(turn, { phase: "superseded", owes: false });
+  turn.abort.abort();
+  // Every tool call still needs its output, so the conversation stays valid.
+  for (const [callId, tool] of turn.tools) {
+    if (tool.state !== "running") continue;
+    tool.state = "cancelled";
+    sendToolOutput(call, callId, { error: "cancelled" });
+  }
+  interrupt(call);
+}
+
+/** The only client interrupt: cancel the active response and drop the audio still queued to play. */
+export function interrupt(call) {
+  if (call.response && !call.response.cancelled) {
+    call.response.cancelled = true;
+    send(call, { type: EVENT.cancelResponse, ...(call.response.id ? { response_id: call.response.id } : {}) });
+  }
+  if (call.output) send(call, { type: EVENT.clearPlayback });
+}
+
+function drop(call, turn) {
+  if (!unfinished(turn)) return;
+  clearTimeout(turn.captionTimer);
+  Object.assign(turn, { phase: "dropped", owes: false });
+  if (call.heard === turn) call.heard = null;
+}
+
+/** A voice candidate that has stopped and said something real now owes a reply, and is accepted. */
+function settle(call, turn) {
+  if (turn.origin !== "voice" || call.heard !== turn || !turn.stopped || !heardSpeech(call, turn.userText)) return;
+  turn.owes = true;
+  accept(call, turn);
+}
+
+/** The only sender of response.create. */
+function maybeRespond(call) {
+  if (call.link !== "live") return;
+  if (!unfinished(call.turn) && call.queue.length) call.turn = call.queue.shift();
+  const turn = call.turn;
+  if (!unfinished(turn) || !turn.owes || call.response || call.heard) return;
+  if ([...turn.tools.values()].some(({ state }) => state === "running")) return;
+  if ((turn.origin === "voice" || turn.origin === "ptt") && !turn.frameSent) {
+    turn.frameSent = true;
+    sendCurrentFrame(call);
+  }
+  const eventId = `turn_${turn.id}_${++call.creates}`;
+  const response = { metadata: { turn: String(turn.id) }, ...(turn.origin === "greeting" ? { instructions: VOICE_GREETING } : {}) };
+  if (!send(call, { type: EVENT.createResponse, event_id: eventId, response })) return;
+  call.response = { id: null, turn, eventId, cancelled: false };
+  Object.assign(turn, { owes: false, phase: "thinking" });
+}
+
+/** After every transition: send what is owed, then redraw. */
+function step(call) {
+  if (currentCall !== call) return;
+  maybeRespond(call);
+  render(call);
+}
+
+async function runTools(call, turn, items) {
+  for (const item of items) turn.tools.set(item.call_id, { name: item.name, state: "running", output: null });
+  turn.phase = items.some(({ name }) => name === "lookup_current_info") ? "searching" : "thinking";
+  await Promise.all(items.map(async (item) => {
+    const output = await runTool(call, turn, item);
+    const tool = turn.tools.get(item.call_id);
+    if (tool.state === "running") Object.assign(tool, { state: "done", output });
+  }));
+  if (currentCall !== call || turn.phase === "superseded") return;
+  for (const [callId, { output }] of turn.tools) sendToolOutput(call, callId, output);
+  Object.assign(turn, { owes: true, phase: "thinking" });
+  step(call);
+}
+
+function finishResponse(call, response) {
+  const mine = call.response?.id === response.id ? call.response : null;
+  if (mine) call.response = null;
+  if (response.status === "failed" || response.status === "incomplete") {
+    call.notice = response.status_details?.error?.message || "Sidekick's response was interrupted.";
+  }
+  const turn = mine?.turn;
+  const tools = (response.output ?? []).filter((item) => item.type === ITEM.toolCall && item.status !== "incomplete");
+  if (response.status !== "completed" || !unfinished(turn)) {
+    for (const { call_id } of tools) if (!turn?.tools.has(call_id)) sendToolOutput(call, call_id, { error: "cancelled" });
+    if (unfinished(turn)) turn.phase = "done";
+  } else if (tools.length) {
+    void runTools(call, turn, tools);
+  } else {
+    turn.phase = "done";
   }
 }
 
-async function handleEvent(call, event) {
+function handleEvent(call, event) {
   switch (event.type) {
-    case EVENT.sessionCreated:
-      break;
-    case EVENT.speechStarted:
-      if (call.micMuted) {
-        call.mutedSpeechItems.add(event.item_id);
+    case EVENT.speechStarted: {
+      if (call.mic.echoGuard) {
+        call.mic.guardedItems.add(event.item_id);
         break;
       }
-      call.hearingSpeech = true;
-      setStatus("Listening…");
+      drop(call, call.heard);
+      const turn = newTurn(call, "voice");
+      turn.userItemId = event.item_id;
+      call.items.set(event.item_id, turn);
+      call.heard = turn;
+      call.notice = null;
       break;
-    case EVENT.speechStopped:
-      if (call.mutedSpeechItems.has(event.item_id)) break;
-      call.hearingSpeech = false;
-      if (!call.playing) setStatus("Listening");
+    }
+    case EVENT.speechStopped: {
+      const turn = call.items.get(event.item_id);
+      if (call.mic.guardedItems.has(event.item_id) || turn?.origin !== "voice" || turn.stopped) break;
+      turn.stopped = true;
+      if (turn.phase === "hearing") turn.phase = "settling";
+      settle(call, turn);
+      if (call.heard === turn) {
+        turn.captionTimer = setTimeout(() => {
+          if (call.heard !== turn) return;
+          drop(call, turn);
+          step(call);
+        }, CANDIDATE_CAPTION_MS);
+      }
       break;
-    case EVENT.userDone:
-      if (call.mutedSpeechItems.delete(event.item_id) || !isSpeechRequest(event.transcript, { interview: Boolean(call.history.book?.looked) })) {
-        dispatchPrompts(call);
+    }
+    case EVENT.committed: {
+      const turn = call.turn;
+      if (turn?.origin === "ptt" && !turn.userItemId) {
+        turn.userItemId = event.item_id;
+        call.items.set(event.item_id, turn);
+      }
+      break;
+    }
+    case EVENT.userDone: {
+      if (call.mic.guardedItems.delete(event.item_id)) break;
+      let turn = call.items.get(event.item_id);
+      const real = heardSpeech(call, event.transcript);
+      if (!turn && !call.mic.ptt && real) {
+        // A caption with no candidate (its speech_started was missed): treat it as speech that has stopped.
+        turn = Object.assign(newTurn(call, "voice"), { userItemId: event.item_id, stopped: true, phase: "settling" });
+        call.items.set(event.item_id, turn);
+        if (!call.heard) call.heard = turn;
+      }
+      if (!turn) break;
+      turn.userText = event.transcript;
+      if (!real) {
+        if (call.heard === turn) drop(call, turn);
         break;
       }
       clearAnswerChips();
       addTranscript("user", event.transcript, { lines: call.lines, id: event.item_id });
-      recordTurn(call.history, "user", event.transcript);
-      if (!call.pushToTalk) {
-        call.prompts.push({ voiceTurn: true });
-        dispatchPrompts(call);
+      recordTurn(call.conversation, "user", event.transcript);
+      // A caption later than the candidate's wait still counts when nothing else is being heard.
+      if (turn.origin === "voice" && turn.phase === "dropped" && !call.heard) {
+        turn.phase = "settling";
+        call.heard = turn;
       }
+      settle(call, turn);
       break;
-    case EVENT.userFailed:
-      if (!call.mutedSpeechItems.delete(event.item_id)) dispatchPrompts(call);
+    }
+    case EVENT.userFailed: {
+      if (call.mic.guardedItems.delete(event.item_id)) break;
+      const turn = call.items.get(event.item_id);
+      if (call.heard === turn) drop(call, turn);
       break;
+    }
     case EVENT.assistantDelta:
       addTranscript("assistant", event.delta, { lines: call.lines, id: event.item_id, append: true });
       speechFor(call, event.response_id).id = event.item_id;
       renderSpeech(call);
       break;
     case EVENT.assistantDone: {
-      const sources = call.pendingSources;
-      call.pendingSources = null;
+      const turn = call.response?.id === event.response_id ? call.response.turn : null;
+      const sources = turn?.sources;
+      if (turn) turn.sources = null;
       addTranscript("assistant", event.transcript, { lines: call.lines, id: event.item_id, sources });
-      recordTurn(call.history, "assistant", event.transcript, { sources });
-      call.spoken += 1;
-      if (BOOK_SUMMARY.test(event.transcript)) call.summarized = true;
+      recordTurn(call.conversation, "assistant", event.transcript, { sources });
+      call.interview.spoken += 1;
+      if (BOOK_SUMMARY.test(event.transcript)) call.interview.summarized = true;
       renderSpeech(call);
       break;
     }
     case EVENT.playbackStarted: {
-      call.playing = true;
-      if (!call.allowInterrupt && !call.pushToTalk) {
+      call.output = { responseId: event.response_id, startedAt: performance.now() };
+      if (!call.options.allowInterrupt && !call.mic.ptt) {
         clearTimeout(call.micResumeTimer);
-        call.micMuted = true;
-        setMicEnabled(call, false);
+        call.mic.echoGuard = true;
+        applyMic(call);
       }
-      status.dataset.speaking = "true";
-      setStatus("Sidekick is speaking…");
       const speech = speechFor(call, event.response_id);
       speech.startedAt = performance.now();
       followSpeech(call, speech);
@@ -187,16 +314,15 @@ async function handleEvent(call, event) {
     }
     case EVENT.playbackStopped:
     case EVENT.playbackCleared:
-      call.playing = false;
-      if (call.micMuted) {
+      call.output = null;
+      if (call.mic.echoGuard) {
         clearTimeout(call.micResumeTimer);
         call.micResumeTimer = setTimeout(() => {
-          call.micMuted = false;
-          setMicEnabled(call, true);
+          call.mic.echoGuard = false;
+          applyMic(call);
+          step(call);
         }, MIC_RESUME_DELAY_MS);
       }
-      status.dataset.speaking = "false";
-      if (status.dataset.state === "live" && !call.hearingSpeech) setStatus(call.toolStatus || (call.pushToTalk ? "Hold to talk" : "Listening"));
       if (call.speech?.response === event.response_id) {
         if (event.type === EVENT.playbackStopped) finishSpeech(call, true);
         else if (call.speech.startedAt !== null) {
@@ -205,10 +331,12 @@ async function handleEvent(call, event) {
         }
       }
       break;
-    case EVENT.responseCreated:
-      call.waitingForResponse = false;
-      call.responseId = event.response.id;
+    case EVENT.responseCreated: {
+      const pending = call.response;
+      const turnId = event.response.metadata?.turn;
+      if (pending && !pending.id && (turnId === undefined || turnId === String(pending.turn.id))) pending.id = event.response.id;
       break;
+    }
     case EVENT.truncated:
       if (call.speech?.id === event.item_id) {
         call.speech.cutMs = event.audio_end_ms;
@@ -216,20 +344,26 @@ async function handleEvent(call, event) {
       }
       break;
     case EVENT.responseDone:
-      call.pendingSources = null;
-      await finishResponse(call, event.response);
-      dispatchPrompts(call);
       if (call.speech?.response === event.response.id) {
         call.speech.tokens = event.response.usage?.output_token_details?.audio_tokens ?? 0;
         // A reply cancelled before its audio started is never played, so it never gets a stop to clear its marks.
         if (call.speech.startedAt === null && event.response.status !== "completed") finishSpeech(call);
       }
+      finishResponse(call, event.response);
       break;
-    case EVENT.error:
-      call.waitingForResponse = false;
-      setStatus(event.error?.message || "OpenAI Realtime error", "error");
-      console.error("Realtime error:", event.error);
+    case EVENT.error: {
+      const error = event.error;
+      // Our own cancel can race the response's end; that is not worth showing.
+      if (error?.code === "response_cancel_not_active") break;
+      if (call.response && !call.response.id && error?.event_id === call.response.eventId) {
+        const { turn } = call.response;
+        call.response = null;
+        if (unfinished(turn)) turn.phase = "done";
+      }
+      call.notice = error?.message || "OpenAI Realtime error";
+      console.error("Realtime error:", error);
       break;
+    }
     default:
       break;
   }
@@ -239,17 +373,19 @@ export function stopCall(message = "Stopped", state = "idle") {
   const call = currentCall;
   if (!call) return;
   setCurrentCall(null);
+  call.link = "ended";
   call.abort.abort();
+  call.turn?.abort.abort();
+  clearTimeout(call.heard?.captionTimer);
   finishSpeech(call);
   clearTimeout(call.connectionTimer);
   clearTimeout(call.micResumeTimer);
   call.channel?.close();
   call.peer?.close();
-  stopTracks(call.mic);
+  stopTracks(call.micStream);
   speaker.pause();
   speaker.srcObject = null;
   audioUnlock.hidden = true;
-  status.dataset.speaking = "false";
   setCallActive(false);
   renderHistory();
   setStatus(message, state);
@@ -261,34 +397,40 @@ export async function startCall() {
     return;
   }
 
-  const pushToTalk = selectedTalkMode() === "pushToTalk";
-  const sessionOptions = {
+  const options = {
     voice: selectedVoice(),
     model: TIERS[selectedTier()],
     language: selectedLanguage(),
     speed: Number(selectedPace()),
     mic: matchMedia("(pointer: coarse)").matches ? "near" : "far",
-    pushToTalk,
+    pushToTalk: selectedTalkMode() === "pushToTalk",
     allowInterrupt: allowInterrupt.checked,
   };
   const call = {
     abort: new AbortController(),
-    pushToTalk,
-    allowInterrupt: sessionOptions.allowInterrupt,
-    mutedSpeechItems: new Set(),
+    conversation: openConversation(),
+    options,
+    link: "permission",
+    mic: { ptt: options.pushToTalk, held: false, heldAt: 0, userMuted: false, echoGuard: false, guardedItems: new Set() },
+    micStream: null,
+    turn: null,
+    heard: null,
+    response: null,
+    output: null,
+    notice: null,
+    items: new Map(),
+    queue: [],
+    turnSeq: 1,
+    creates: 0,
     lines: new Map(),
     speech: null,
-    pace: { msPerWeight: 48 / sessionOptions.speed, msPerToken: SPEECH_MS_PER_TOKEN / sessionOptions.speed },
-    prompts: [],
-    spoken: 0,
-    summarized: false,
-    refusedAt: Infinity,
-    history: openConversation(),
+    pace: { msPerWeight: 48 / options.speed, msPerToken: SPEECH_MS_PER_TOKEN / options.speed },
+    interview: { spoken: 0, summarized: false, refusedAt: Infinity },
   };
   setCurrentCall(call);
   renderHistory();
   setCallActive(true);
-  setStatus("Connecting…", "connecting");
+  render(call);
   playSpeaker(call);
 
   try {
@@ -300,7 +442,9 @@ export async function startCall() {
       stopTracks(mic);
       return;
     }
-    call.mic = mic;
+    call.micStream = mic;
+    call.link = "connecting";
+    render(call);
     void refreshSoundOutputs();
     call.connectionTimer = setTimeout(() => {
       if (currentCall === call) stopCall("Connection timed out. Tap Start to retry.", "error");
@@ -310,7 +454,7 @@ export async function startCall() {
     const session = await fetch(API.session, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(sessionOptions),
+      body: JSON.stringify(options),
       signal,
     });
     const { value, error } = await session.json();
@@ -330,23 +474,20 @@ export async function startCall() {
         stopCall("Voice connection lost. Tap Start to reconnect.", "error");
       }
     };
-    for (const track of mic.getAudioTracks()) {
-      track.enabled = !pushToTalk;
-      peer.addTrack(track, mic);
-    }
+    applyMic(call);
+    for (const track of mic.getAudioTracks()) peer.addTrack(track, mic);
 
     const channel = peer.createDataChannel(API.channel);
     call.channel = channel;
     channel.onopen = () => {
       if (currentCall !== call) return;
       clearTimeout(call.connectionTimer);
-      setStatus(pushToTalk ? "Hold to talk" : "Listening");
-      call.ready = true;
-      for (const turn of call.history.turns.slice(-CHAT_TURNS)) sendVoiceContext(call, turn);
+      call.link = "live";
+      for (const turn of call.conversation.turns.slice(-CHAT_TURNS)) sendVoiceContext(call, turn);
       void sendInterview(call);
-      if (!call.history.turns.length) call.prompts.push({ greeting: true });
-      dispatchPrompts(call);
-      hooks.shareWithCall(call.history);
+      if (!call.conversation.turns.length) call.queue.push(newTurn(call, "greeting"));
+      hooks.shareWithCall(call.conversation);
+      step(call);
     };
     channel.onclose = () => {
       if (currentCall === call) stopCall("Voice connection closed. Tap Start to reconnect.", "error");
@@ -354,10 +495,11 @@ export async function startCall() {
     channel.onerror = () => {
       if (currentCall === call) stopCall("Voice connection failed. Tap Start to reconnect.", "error");
     };
-    channel.onmessage = async ({ data }) => {
+    channel.onmessage = ({ data }) => {
       if (currentCall !== call) return;
       try {
-        await handleEvent(call, JSON.parse(data));
+        handleEvent(call, JSON.parse(data));
+        step(call);
       } catch (error) {
         if (currentCall === call) setStatus("Could not handle a voice event. " + error.message, "error");
         console.error("Could not handle a Realtime event.", error);
@@ -383,34 +525,34 @@ export async function startCall() {
   }
 }
 
+/** Push to talk: a press is explicit, so it is accepted at once and stops whatever was playing. */
 export function beginTalking() {
   const call = currentCall;
-  if (!call?.pushToTalk || !call.ready || call.hearingSpeech || call.waitingForResponse || call.toolStatus) return false;
+  if (!call?.mic.ptt || call.link !== "live" || call.mic.held) return false;
   if (!send(call, { type: EVENT.clearInput })) return false;
-  if (call.responseId) send(call, { type: EVENT.cancelResponse, response_id: call.responseId });
-  if (call.playing) send(call, { type: EVENT.clearPlayback });
-  call.hearingSpeech = true;
-  call.talkStarted = performance.now();
-  setMicEnabled(call, true);
+  accept(call, newTurn(call, "ptt"));
+  Object.assign(call.mic, { held: true, heldAt: performance.now() });
+  applyMic(call);
   callButton.classList.add("recording");
-  setStatus("Listening…");
+  render(call);
   return true;
 }
 
 export function endTalking(commit) {
   const call = currentCall;
-  if (!call?.pushToTalk || !call.hearingSpeech) return;
-  call.hearingSpeech = false;
-  setMicEnabled(call, false);
+  if (!call?.mic.ptt || !call.mic.held) return;
+  call.mic.held = false;
+  applyMic(call);
   callButton.classList.remove("recording");
-
-  if (!commit || performance.now() - call.talkStarted < 200) {
+  const turn = call.turn;
+  if (!commit || performance.now() - call.mic.heldAt < 200) {
     send(call, { type: EVENT.clearInput });
-    setStatus("Hold to talk");
-    dispatchPrompts(call);
-    return;
+    drop(call, turn);
+  } else if (send(call, { type: EVENT.commitInput })) {
+    // Released: the reply is owed now, without waiting for the caption.
+    Object.assign(turn, { stopped: true, owes: true, phase: "settling" });
+  } else {
+    drop(call, turn);
   }
-  if (!send(call, { type: EVENT.commitInput })) return;
-  sendCurrentFrame(call);
-  requestResponse(call);
+  step(call);
 }

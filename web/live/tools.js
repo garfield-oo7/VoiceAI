@@ -25,25 +25,26 @@ function saveMemory({ label, caption }) {
   return result;
 }
 
-async function makeVoiceBook(call, brief) {
-  const conversation = call.history;
+async function makeVoiceBook(call, signal, brief) {
+  const conversation = call.conversation;
   const book = conversation.book;
   if (!book?.looked) return { error: "Nothing is attached yet. Ask the user to attach photos, videos or a story with the paperclip button first." };
   // Typed chat checks the confirm chip on the server; voice has none, so refuse a create_book that skipped the summary.
   // After one refusal, any spoken turn lets it through, so a summary in another language never blocks the book.
-  if (!call.summarized && !(call.spoken > call.refusedAt)) {
-    call.refusedAt = call.spoken;
+  const { interview } = call;
+  if (!interview.summarized && !(interview.spoken > interview.refusedAt)) {
+    interview.refusedAt = interview.spoken;
     return { error: "First say the \"Here's what I'll make\" summary out loud and wait for the user to say yes. Then call create_book." };
   }
   const response = await fetch(`${API.books}/${encodeURIComponent(book.id)}/make`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ brief }),
-    signal: call.abort.signal,
+    signal,
   });
   const result = await response.json();
   if (!response.ok) return { error: result.error || "Could not start the book." };
-  Object.assign(call, { summarized: false, refusedAt: Infinity });
+  Object.assign(interview, { summarized: false, refusedAt: Infinity });
   if (conversation.book === book) conversation.book = null;
   const text = "Making your book.";
   if (currentCall === call) addTranscript("assistant", text, { book: { id: book.id } });
@@ -57,18 +58,18 @@ async function fetchWeather(area, signal) {
   return response.json();
 }
 
-async function lookupInfo(call, query) {
+async function lookupInfo(turn, signal, query) {
   if (typeof query !== "string" || !query.trim()) return { error: "A query is required" };
   try {
     const response = await fetch(API.lookup, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query: query.slice(0, 500) }),
-      signal: AbortSignal.any([call.abort.signal, AbortSignal.timeout(LOOKUP_TIMEOUT_MS)]),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(LOOKUP_TIMEOUT_MS)]),
     });
     const result = await response.json();
     if (!response.ok || !result.answer) return { error: result.error || "Could not look that up right now." };
-    call.pendingSources = result.sources;
+    turn.sources = result.sources;
     return { answer: result.answer, sources: result.sources.map(({ title }) => title) };
   } catch (error) {
     if (error.name !== "TimeoutError") throw error;
@@ -76,23 +77,25 @@ async function lookupInfo(call, query) {
   }
 }
 
-export async function runTool(call, item) {
+/** Run one tool call for `turn`; it stops when the call ends or the turn is superseded. */
+export async function runTool(call, turn, item) {
+  const signal = AbortSignal.any([call.abort.signal, turn.abort.signal]);
   try {
     const args = JSON.parse(item.arguments);
     switch (item.name) {
       case "get_weather":
-        return await fetchWeather(args.area, call.abort.signal);
+        return await fetchWeather(args.area, signal);
       case "save_memory":
         return saveMemory(args);
       case "lookup_current_info":
-        return await lookupInfo(call, args.query);
+        return await lookupInfo(turn, signal, args.query);
       case "create_book":
-        return await makeVoiceBook(call, args);
+        return await makeVoiceBook(call, signal, args);
       default:
         return { error: "Unknown tool" };
     }
   } catch (error) {
-    if (!call.abort.signal.aborted) {
+    if (!signal.aborted) {
       console.error("Tool failed:", item.name, error);
       setStatus("Could not run " + item.name + ".", "error");
     }

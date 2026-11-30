@@ -345,7 +345,7 @@ export function renderHistory() {
     entry.type = "button";
     entry.className = "history-select";
     const isActive = activeConversation === session;
-    const isLive = currentCall?.history === session;
+    const isLive = currentCall?.conversation === session;
     if (selected === session || (isActive && !selected && location.hash !== "#library")) {
       entry.setAttribute("aria-current", "page");
     }

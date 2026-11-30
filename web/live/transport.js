@@ -3,6 +3,7 @@ export const EVENT = {
   sessionCreated: "session.created",
   speechStarted: "input_audio_buffer.speech_started",
   speechStopped: "input_audio_buffer.speech_stopped",
+  committed: "input_audio_buffer.committed",
   userDone: "conversation.item.input_audio_transcription.completed",
   userFailed: "conversation.item.input_audio_transcription.failed",
   assistantDelta: "response.output_audio_transcript.delta",
@@ -99,10 +100,6 @@ export function sendConversationItem(call, role, content) {
     type: EVENT.createItem,
     item: { type: ITEM.message, role, content },
   });
-}
-
-export function setMicEnabled(call, enabled) {
-  for (const track of call.mic.getAudioTracks()) track.enabled = enabled;
 }
 
 soundPicker.addEventListener("change", () => void selectSoundOutput(soundPicker.value));
