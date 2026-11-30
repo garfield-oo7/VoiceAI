@@ -4,7 +4,7 @@ import { camera, captureFrame, flashShutter } from "./camera.js";
 import { selectedLanguage } from "./settings.js";
 import { addMemory, openConversation, recordTurn, saveHistory } from "./store.js";
 import { addTranscript, clearAnswerChips } from "./ui.js";
-import { queueTurn, sendInterview, sendVoiceContext } from "./live/call.js";
+import { queueTurn, sendInterview, sendTyped, sendVoiceContext } from "./live/call.js";
 import { currentCall } from "./live/transport.js";
 
 const LOOK_MESSAGE_LENGTH = 2000;
@@ -256,7 +256,8 @@ export async function sendText(text) {
   const files = attachments.filter(({ state }) => state !== "failed");
   let photo;
   try {
-    photo = files.length ? null : captureFrame(LIBRARY_JPEG_LENGTH);
+    // A live call takes its own frame when the text goes in; this one is for a typed reply.
+    photo = files.length || currentCall?.link === "live" ? null : captureFrame(LIBRARY_JPEG_LENGTH);
   } catch (error) {
     setTextStatus(error.message, "error");
     return;
@@ -280,13 +281,20 @@ export async function sendText(text) {
     const userText = text || describeAttachments(shared);
     addTranscript("user", userText, { attachments: shared });
     const turn = recordTurn(conversation, "user", userText, { attachments: shared });
-    if (currentCall?.link === "live") sendVoiceContext(currentCall, turn);
+    const call = currentCall?.link === "live" && currentCall.conversation === conversation ? currentCall : null;
+    const book = conversation.book;
+    if (book && shared.length) book.needsLook = true;
+    // In a live call Sidekick answers out loud; files still to look at get the spoken interview instead.
+    if (call && !book?.needsLook) {
+      sendTyped(call, turn);
+      setTextStatus();
+      return;
+    }
+    if (call) sendVoiceContext(call, turn);
     if (photo) {
       flashShutter();
       void uploadLibraryImage({ image: photo, source, kind: "look", prompt: text });
     }
-    const book = conversation.book;
-    if (book && shared.length) book.needsLook = true;
     if (book?.needsLook) {
       setTextStatus("Looking at what you shared…", "connecting");
       try {
@@ -302,10 +310,10 @@ export async function sendText(text) {
         return;
       }
       if (textRequest !== request) return;
-      const call = currentCall;
-      if (call?.link === "live" && call.conversation === conversation) {
-        await sendInterview(call);
-        queueTurn(call, "share");
+      const live = currentCall;
+      if (live?.link === "live" && live.conversation === conversation) {
+        await sendInterview(live);
+        queueTurn(live, "share");
         setTextStatus();
         return;
       }

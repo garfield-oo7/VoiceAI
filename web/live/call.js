@@ -235,7 +235,7 @@ function maybeRespond(call) {
   const turn = call.turn;
   if (!unfinished(turn) || !turn.owes || call.response || call.heard) return;
   if ([...turn.tools.values()].some(({ state }) => state === "running")) return;
-  if ((turn.origin === "voice" || turn.origin === "ptt") && !turn.frameSent) {
+  if ((turn.origin === "voice" || turn.origin === "ptt" || turn.origin === "typed") && !turn.frameSent) {
     turn.frameSent = true;
     sendFrame(call, turn);
   }
@@ -918,6 +918,20 @@ export function resumeCall() {
   if (!call?.suspended) return;
   call.suspended = false;
   void relink(call, { lost: true });
+}
+
+/**
+ * Typed text in a live call is spoken: it stops whatever Sidekick is saying or hearing, goes in as a user item with
+ * the camera view as it was sent, and owes a reply. `record` is the turn chat.js already recorded and showed.
+ */
+export function sendTyped(call, record) {
+  drop(call, call.heard);
+  call.queue = call.queue.filter(({ origin }) => origin !== "greeting");
+  const turn = Object.assign(newTurn(call, "typed"), { userText: record.text });
+  accept(call, turn);
+  sendVoiceContext(call, record);
+  captureTurnFrame(call, turn);
+  step(call);
 }
 
 /** Push to talk: a press is explicit, so it is accepted at once and stops whatever was playing. */
