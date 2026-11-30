@@ -17,6 +17,7 @@ export const EVENT = {
   truncated: "conversation.item.truncated",
   responseCreated: "response.created",
   responseDone: "response.done",
+  outputItemDone: "response.output_item.done",
   createItem: "conversation.item.create",
   createResponse: "response.create",
   cancelResponse: "response.cancel",

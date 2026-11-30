@@ -5,7 +5,8 @@ import { addTranscript, recentConversation } from "../ui.js";
 import { setStatus } from "./stage.js";
 import { currentCall } from "./transport.js";
 
-const LOOKUP_TIMEOUT_MS = 12_000;
+/** Longer than the server's 8 s, so a slow lookup comes back as its error, not as this timeout. */
+const LOOKUP_TIMEOUT_MS = 10_000;
 
 /** AbortSignal.any, which Safari before 17.4 and Chrome before 116 lack. */
 function anySignal(signals) {

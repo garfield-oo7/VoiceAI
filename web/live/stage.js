@@ -22,6 +22,9 @@ const LABELS = {
 /** The states in which a tap on the orb stops Sidekick (hands-free). */
 const STOPPABLE = new Set(["thinking", "searching", "speaking"]);
 const finePointer = matchMedia("(pointer: fine)");
+/** A lookup this long with nothing playing gets a soft earcon, so silence does not read as a dropped call. */
+const SEARCH_CUE_MS = 2_500;
+let searchCue = null;
 /** The message shown when no call is live: why the last one ended, or nothing; `retry` offers Retry beside it. */
 let notice = { message: "", state: "idle", retry: false };
 
@@ -55,6 +58,14 @@ export function render(call) {
   const label = state === "listening" ? listening : LABELS[state];
   const message = idle ? notice.message : call.notice ?? label;
   cameraScreen.dataset.voiceState = state;
+  if (state !== "searching") {
+    clearTimeout(searchCue);
+    searchCue = null;
+  } else if (!searchCue) {
+    searchCue = setTimeout(() => {
+      if (voiceState(currentCall) === "searching") cue("wait");
+    }, SEARCH_CUE_MS);
+  }
   renderCallView();
   // #status is a live region, so it is only written when its text changes.
   if (status.textContent !== message) status.textContent = message;
@@ -138,7 +149,7 @@ export function measureLevel(name, stream) {
 }
 
 /** Short, quiet earcons and a buzz, behind the "Sounds and vibration" setting. */
-const CUES = { connect: [660, 880], listen: [880], end: [660, 440] };
+const CUES = { connect: [660, 880], listen: [880], end: [660, 440], wait: [520, 520] };
 let cueContext = null;
 export function cue(kind) {
   if (!cuesEnabled()) return;

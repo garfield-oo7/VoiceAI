@@ -143,12 +143,8 @@ function supersede(call, turn) {
   if (!unfinished(turn)) return;
   Object.assign(turn, { phase: "superseded", owes: false });
   turn.abort.abort();
-  // Every tool call still needs its output, so the conversation stays valid.
-  for (const [callId, tool] of turn.tools) {
-    if (tool.state !== "running") continue;
-    tool.state = "cancelled";
-    sendToolOutput(call, callId, { error: "cancelled" });
-  }
+  for (const tool of turn.tools.values()) if (tool.state === "running") tool.state = "cancelled";
+  flushTools(call, turn);
 }
 
 /**
@@ -342,18 +338,39 @@ function keepHeard(call, responseId) {
   if (!text) reply.record = null;
 }
 
-async function runTools(call, turn, items) {
-  for (const item of items) turn.tools.set(item.call_id, { name: item.name, state: "running", output: null });
-  turn.phase = items.some(({ name }) => name === "lookup_current_info") ? "searching" : "thinking";
-  await Promise.all(items.map(async (item) => {
-    const output = await runTool(call, turn, item);
-    const tool = turn.tools.get(item.call_id);
-    if (tool.state === "running") Object.assign(tool, { state: "done", output });
-  }));
-  if (currentCall !== call || turn.phase === "superseded") return;
-  for (const { call_id } of items) sendToolOutput(call, call_id, turn.tools.get(call_id).output);
-  Object.assign(turn, { owes: true, phase: "thinking" });
-  step(call);
+/**
+ * Run a tool call as soon as its arguments are complete, while its response (the "Let me check" preamble) may still
+ * be going: a lookup gains the preamble's playback. Its output goes out from flushTools.
+ */
+function startTool(call, turn, item) {
+  if (turn.tools.has(item.call_id)) return;
+  const tool = { name: item.name, state: "running", output: null, responseId: call.response?.id ?? null, sent: false };
+  turn.tools.set(item.call_id, tool);
+  if (item.name === "lookup_current_info") turn.phase = "searching";
+  void runTool(call, turn, item).then((output) => {
+    if (tool.state !== "running") return;
+    Object.assign(tool, { state: "done", output });
+    flushTools(call, turn);
+    step(call);
+  });
+}
+
+/**
+ * Send each finished tool call's output once, after the response that made the call is over (an output sent while
+ * it runs could name an item it never completes). Every call gets one, so the conversation stays valid: a stopped
+ * one says "cancelled". A live turn whose calls all have outputs now owes its reply.
+ */
+function flushTools(call, turn) {
+  let flushed = false;
+  for (const [callId, tool] of turn.tools) {
+    if (tool.sent || tool.state === "running" || (tool.responseId && call.response?.id === tool.responseId)) continue;
+    tool.sent = true;
+    flushed = true;
+    sendToolOutput(call, callId, tool.state === "done" ? tool.output : { error: "cancelled" });
+  }
+  if (flushed && unfinished(turn) && [...turn.tools.values()].every(({ sent }) => sent)) {
+    Object.assign(turn, { owes: true, phase: "thinking" });
+  }
 }
 
 function finishResponse(call, response) {
@@ -363,15 +380,21 @@ function finishResponse(call, response) {
     call.notice = response.status_details?.error?.message || "Sidekick's response was interrupted.";
   }
   const turn = mine?.turn;
-  const tools = (response.output ?? []).filter((item) => item.type === ITEM.toolCall && item.status !== "incomplete");
-  if (response.status !== "completed" || !unfinished(turn)) {
-    for (const { call_id } of tools) if (!turn?.tools.has(call_id)) sendToolOutput(call, call_id, { error: "cancelled" });
-    if (unfinished(turn)) turn.phase = "done";
-  } else if (tools.length) {
-    void runTools(call, turn, tools);
+  const calls = (response.output ?? []).filter((item) => item.type === ITEM.toolCall && item.status !== "incomplete");
+  if (response.status === "completed" && unfinished(turn)) {
+    // Calls whose arguments-complete event was missed start now.
+    for (const item of calls) startTool(call, turn, item);
+    if (!calls.length) turn.phase = "done";
   } else {
-    turn.phase = "done";
+    for (const { call_id } of calls) if (!turn?.tools.has(call_id)) sendToolOutput(call, call_id, { error: "cancelled" });
+    if (unfinished(turn)) {
+      // The response stopped short, so the tools it started are not waited for.
+      turn.phase = "done";
+      turn.abort.abort();
+      for (const tool of turn.tools.values()) if (tool.state === "running") tool.state = "cancelled";
+    }
   }
+  if (turn) flushTools(call, turn);
 }
 
 function handleEvent(call, event) {
@@ -556,6 +579,12 @@ function handleEvent(call, event) {
         keepHeard(call, call.speech.response);
       }
       break;
+    case EVENT.outputItemDone: {
+      const { item } = event;
+      const turn = call.response?.id === event.response_id ? call.response.turn : null;
+      if (item?.type === ITEM.toolCall && item.status === "completed" && unfinished(turn)) startTool(call, turn, item);
+      break;
+    }
     case EVENT.responseDone:
       if (call.speech?.response === event.response.id) {
         call.speech.tokens = event.response.usage?.output_token_details?.audio_tokens ?? 0;
