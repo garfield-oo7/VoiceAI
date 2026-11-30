@@ -386,8 +386,9 @@ function handleEvent(call, event) {
       break;
     }
     case EVENT.committed: {
-      const turn = call.turn;
-      if (turn?.origin === "ptt" && !turn.userItemId) {
+      // Push to talk: the item is the oldest release still waiting for one (a second press can come before it).
+      const turn = call.commits.shift();
+      if (turn) {
         turn.userItemId = event.item_id;
         call.items.set(event.item_id, turn);
       }
@@ -426,13 +427,19 @@ function handleEvent(call, event) {
         removeLiveRow(call.lines, event.item_id);
         break;
       }
+      // The words are final and count: the candidate now waits only for its speech to stop, not on its hold.
+      clearTimeout(turn.holdTimer);
       clearAnswerChips();
       addTranscript("user", event.transcript, { lines: call.lines, id: event.item_id });
       recordTurn(call.conversation, "user", event.transcript);
-      // A caption later than the candidate's wait still counts when nothing else is being heard.
-      if (turn.origin === "voice" && turn.phase === "dropped" && !call.heard) {
+      // A caption later than the candidate's wait still counts. When a newer candidate (a cough) dropped it, it is
+      // accepted now, and the newer one still holds its reply until that one counts too or is dropped.
+      if (turn.origin === "voice" && turn.phase === "dropped") {
         turn.phase = "settling";
-        call.heard = turn;
+        if (call.heard) {
+          turn.owes = true;
+          accept(call, turn);
+        } else call.heard = turn;
       }
       settle(call, turn);
       break;
@@ -546,6 +553,8 @@ function handleEvent(call, event) {
       // Our own cancel can race the response's end; that is not worth showing.
       if (error?.code === "response_cancel_not_active") break;
       if (error?.event_id && error.event_id === call.updating?.eventId) call.updating = null;
+      // A commit the server refused gets no committed event, so it leaves the queue of releases waiting for one.
+      call.commits = call.commits.filter(({ id }) => error?.event_id !== `commit_${id}`);
       if (call.response && !call.response.id && error?.event_id === call.response.eventId) {
         const { turn } = call.response;
         call.response = null;
@@ -609,6 +618,7 @@ export async function startCall() {
     items: new Map(),
     queue: [],
     cancelled: new Set(),
+    commits: [],
     reply: null,
     turnSeq: 1,
     creates: 0,
@@ -741,7 +751,7 @@ async function relink(call) {
   const { peer, channel } = call;
   Object.assign(call, {
     relinkWanted: false, link: "reconnecting", peer: null, channel: null, response: null, output: null, heard: null,
-    updating: null, items: new Map(), cancelled: new Set(), options: selectedOptions(),
+    updating: null, items: new Map(), cancelled: new Set(), commits: [], options: selectedOptions(),
   });
   channel?.close();
   peer?.close();
@@ -781,9 +791,10 @@ export function endTalking(commit) {
   if (!commit || performance.now() - call.mic.heldAt < 200) {
     send(call, { type: EVENT.clearInput });
     drop(call, turn);
-  } else if (send(call, { type: EVENT.commitInput })) {
+  } else if (send(call, { type: EVENT.commitInput, event_id: `commit_${turn.id}` })) {
     // Released: the reply is owed now, without waiting for the caption.
     Object.assign(turn, { stopped: true, owes: true, phase: "settling" });
+    call.commits.push(turn);
   } else {
     drop(call, turn);
   }
