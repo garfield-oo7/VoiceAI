@@ -1,4 +1,4 @@
-import { gate } from "./auth.js";
+import { gate, leaving, signOut } from "./auth.js";
 import { setupLibrary } from "./library.js";
 import { BRAND, demo } from "./shared.js";
 import { releaseCamera, showCameraMessage, startCamera, updateCamera, cameraRequested } from "./camera.js";
@@ -30,9 +30,20 @@ const pastChat = document.querySelector("#past-chat");
 const newChat = document.querySelector("#new-chat");
 
 // Nothing below reaches the server (a warm voice session included) until this device is signed in.
-await gate();
+const signedInAs = await gate();
 
-connectStore({ renderHistory, renderMemories });
+connectStore({ renderHistory, renderMemories, kind: signedInAs });
+if (signedInAs !== "open") {
+  const signOutButton = document.querySelector("#sign-out");
+  signOutButton.textContent = signedInAs === "guest" ? "End guest session" : "Sign out";
+  signOutButton.hidden = false;
+  signOutButton.addEventListener("click", () => void signOut());
+}
+if (signedInAs === "guest") {
+  // The XIAO camera and the trip folder are the owner's; a guest's Library shares stay in their session.
+  document.querySelector('input[name="camera"][value="xiao"]').closest("label").hidden = true;
+  document.querySelector(".library-header > p").textContent = "Images you share stay in your guest session and are deleted when you leave.";
+}
 connectUi({
   answer(answer) {
     if (!textRequest && !demo) void sendText(answer);
@@ -47,7 +58,7 @@ document.querySelector("#wordmark").textContent = BRAND;
 document.querySelector("#chat-wordmark").textContent = BRAND;
 
 // The page's only lifecycle listeners. Into the back-forward cache, a call is suspended and resumes on return;
-// leaving for good ends it.
+// leaving for good ends it. Last, a guest's session hears it may be leaving.
 window.addEventListener("pagehide", (event) => {
   if (event.persisted) suspendCall();
   else stopCall();
@@ -55,6 +66,7 @@ window.addEventListener("pagehide", (event) => {
   setTextStatus();
   updateSendButton();
   releaseCamera();
+  leaving();
 });
 window.addEventListener("pageshow", (event) => {
   updateCamera();

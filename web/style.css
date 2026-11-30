@@ -68,6 +68,11 @@ button { color: inherit; cursor: pointer; }
 .gate-card button { min-height: 44px; border: 0; border-radius: .7rem; background: var(--mint); color: var(--send-ink); font-weight: 650; }
 .gate-card button:disabled { opacity: .6; cursor: default; }
 .gate-card .gate-error { min-height: 1.5em; color: var(--coral); }
+.gate-card .gate-error:empty { display: none; }
+.gate-card form { display: grid; gap: .6rem; }
+.gate-card form + form { margin-top: .6rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.gate-card .gate-note { font-size: .875rem; }
+.sign-out { width: 100%; margin-bottom: .75rem; min-height: 44px; border: 1px solid var(--line); border-radius: .7rem; background: transparent; color: var(--ink); }
 button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
 h1, h2, h3, p { margin: 0; }
 

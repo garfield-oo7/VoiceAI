@@ -1,4 +1,4 @@
-import { requireSignIn } from "../auth.js";
+import { api, requireSignIn } from "../auth.js";
 import { renderBook } from "../create/makers/storybook.js";
 
 await requireSignIn();
@@ -91,7 +91,7 @@ function render(job) {
 async function poll() {
   let keepPolling = false;
   try {
-    const response = await fetch(`/api/books/${encodeURIComponent(id)}`, {
+    const response = await api(`/api/books/${encodeURIComponent(id)}`, {
       cache: "no-store",
       signal: AbortSignal.timeout(15_000),
     });
@@ -119,7 +119,7 @@ async function poll() {
 reel.make.addEventListener("click", async () => {
   reel.make.disabled = true;
   try {
-    const response = await fetch(`/api/books/${encodeURIComponent(id)}/reel`, { method: "POST", signal: AbortSignal.timeout(15_000) });
+    const response = await api(`/api/books/${encodeURIComponent(id)}/reel`, { method: "POST", signal: AbortSignal.timeout(15_000) });
     if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error);
   } catch (error) {
     reel.status.textContent = error.message || "Could not start the video. Try again.";

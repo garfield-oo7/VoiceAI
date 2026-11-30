@@ -1,3 +1,4 @@
+import { api } from "./auth.js";
 import { uploadLibraryImage } from "./library.js";
 import { API, BRAND } from "./shared.js";
 import { activeConversation, continueConversation, markShared, memories, removeSession, sessions } from "./store.js";
@@ -337,7 +338,7 @@ async function watchBook(card, id) {
     if (!card.isConnected) break;
     if (document.hidden || card.dataset.visible === "false") continue;
     try {
-      const response = await fetch(`${API.books}/${encodeURIComponent(id)}`, { cache: "no-store" });
+      const response = await api(`${API.books}/${encodeURIComponent(id)}`, { cache: "no-store" });
       if (response.ok) renderBookCard(card, id, await response.json());
       else if (response.status === 404) renderBookCard(card, id, { status: "missing" });
     } catch (error) {

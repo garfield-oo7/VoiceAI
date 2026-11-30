@@ -33,6 +33,7 @@ export const ITEM = {
   toolCall: "function_call",
   toolOutput: "function_call_output",
 };
+import { api } from "../auth.js";
 import { API } from "../shared.js";
 
 const SINK_KEY = "sidekick.sinkId";
@@ -145,7 +146,7 @@ export function openMic() {
 }
 
 async function mintSession(options, signal) {
-  const response = await fetch(API.session, {
+  const response = await api(API.session, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(options),

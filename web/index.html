@@ -11,14 +11,21 @@
 </head>
 <body>
   <main class="gate" id="gate" hidden>
-    <form class="gate-card" id="gate-owner">
+    <div class="gate-card">
       <h1 class="wordmark">Sidekick</h1>
-      <p>Sign in on this device to use Sidekick.</p>
-      <label for="gate-passcode">Passcode</label>
-      <input id="gate-passcode" name="passcode" type="password" autocomplete="current-password" required>
-      <button type="submit">Sign in</button>
       <p class="gate-error" id="gate-error" role="alert"></p>
-    </form>
+      <form id="gate-owner">
+        <label for="gate-passcode">Owner passcode</label>
+        <input id="gate-passcode" name="passcode" type="password" autocomplete="current-password" required>
+        <button type="submit">Sign in</button>
+      </form>
+      <form id="gate-guest">
+        <label for="gate-key">Or try it with your own OpenAI key</label>
+        <input id="gate-key" name="key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-…" required>
+        <button type="submit">Start a guest session</button>
+        <p class="gate-note">Your key stays in this tab. What you make is private to you and deleted when you close the tab.</p>
+      </form>
+    </div>
   </main>
   <div class="shell" hidden>
     <button class="backdrop" id="backdrop" type="button" aria-label="Close sidebar" hidden></button>
@@ -47,6 +54,7 @@
             <option value="">System default</option>
           </select>
         </div>
+        <button class="sign-out" id="sign-out" type="button" hidden>Sign out</button>
         <fieldset class="theme">
           <legend class="visually-hidden">Theme</legend>
           <label><input type="radio" name="theme" value="system" checked><span>System</span></label>

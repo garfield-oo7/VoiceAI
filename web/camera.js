@@ -1,3 +1,4 @@
+import { api } from "./auth.js";
 import { API, JPEG_PREFIX, demo, stopTracks } from "./shared.js";
 
 const POLL_INTERVAL_MS = 1_000;
@@ -188,7 +189,7 @@ function pollImage(preview) {
   const poll = async () => {
     if (camera !== preview) return;
     try {
-      const response = await fetch(API.frameStatus, { cache: "no-store" });
+      const response = await api(API.frameStatus, { cache: "no-store" });
       preview.ageMs = response.ok ? (await response.json()).ageMs : null;
     } catch {
       preview.ageMs = null;

@@ -1,3 +1,4 @@
+import { api } from "./auth.js";
 import { API, CHAT_TURNS, demo, LIBRARY_JPEG_LENGTH } from "./shared.js";
 import { camera, captureFrame, flashShutter } from "./camera.js";
 import { selectedLanguage } from "./settings.js";
@@ -43,7 +44,7 @@ function draftBookId(conversation) {
   if (conversation.book) return Promise.resolve(conversation.book.id);
   if (!bookRequests.has(conversation)) {
     bookRequests.set(conversation, (async () => {
-      const response = await fetch(API.books, { method: "POST" });
+      const response = await api(API.books, { method: "POST" });
       const result = await response.json();
       if (!response.ok || !result.id) throw new Error(result.error || "Could not start a book.");
       conversation.book = { id: result.id, looked: false, needsLook: false };
@@ -202,7 +203,7 @@ async function removeAttachment(item) {
 }
 
 async function deleteUpload(item) {
-  const response = await fetch(`${API.books}/${encodeURIComponent(item.bookId)}/assets/${encodeURIComponent(item.asset.id)}`, { method: "DELETE" });
+  const response = await api(`${API.books}/${encodeURIComponent(item.bookId)}/assets/${encodeURIComponent(item.asset.id)}`, { method: "DELETE" });
   const result = await response.json().catch(() => ({}));
   if (!response.ok && response.status !== 404) throw new Error(result.error || "Could not remove this file.");
   // The server drops a quick look that saw this file; look again on the next send if anything is left.
@@ -229,7 +230,7 @@ async function finishUploads(items) {
 }
 
 async function lookAtUploads(book, text, signal) {
-  const response = await fetch(`${API.books}/${encodeURIComponent(book.id)}/look`, {
+  const response = await api(`${API.books}/${encodeURIComponent(book.id)}/look`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message: text ? text.slice(0, LOOK_MESSAGE_LENGTH) : undefined }),
@@ -326,7 +327,7 @@ export async function sendText(text) {
 
     setTextStatus("Sidekick is thinking…", "connecting");
     const turns = conversation.turns.slice(-CHAT_TURNS).map(({ role, text, confirm }) => ({ role, text: text.slice(0, 4000), confirm }));
-    const response = await fetch(API.chat, {
+    const response = await api(API.chat, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

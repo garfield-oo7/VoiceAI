@@ -1,3 +1,4 @@
+import { api } from "../auth.js";
 import { API, LIBRARY_JPEG_LENGTH } from "../shared.js";
 import { camera, captureFrame } from "../camera.js";
 import { addMemory, recordTurn, syncMemory } from "../store.js";
@@ -48,7 +49,7 @@ async function makeVoiceBook(call, signal, brief) {
     interview.refusedAt = interview.spoken;
     return { error: "First say the \"Here's what I'll make\" summary out loud and wait for the user to say yes. Then call create_book." };
   }
-  const response = await fetch(`${API.books}/${encodeURIComponent(book.id)}/make`, {
+  const response = await api(`${API.books}/${encodeURIComponent(book.id)}/make`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ brief }),
@@ -66,14 +67,14 @@ async function makeVoiceBook(call, signal, brief) {
 
 async function fetchWeather(area, signal) {
   if (typeof area !== "string" || !area.trim()) return { error: "An area is required" };
-  const response = await fetch(API.weather + "?" + new URLSearchParams({ area }), { signal });
+  const response = await api(API.weather + "?" + new URLSearchParams({ area }), { signal });
   return response.json();
 }
 
 async function lookupInfo(turn, signal, query) {
   if (typeof query !== "string" || !query.trim()) return { error: "A query is required" };
   try {
-    const response = await fetch(API.lookup, {
+    const response = await api(API.lookup, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query: query.slice(0, 500) }),

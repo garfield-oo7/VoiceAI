@@ -1,3 +1,4 @@
+import { api } from "../auth.js";
 import { API, CHAT_TURNS, demo, stopTracks } from "../shared.js";
 import { camera, captureFrame, flashShutter } from "../camera.js";
 import { renderVoicePill, selectedOptions } from "../settings.js";
@@ -96,7 +97,7 @@ export async function sendInterview(call) {
   if (!book?.looked) return;
   const { signal } = call.attempt;
   try {
-    const response = await fetch(`${API.interview}/${encodeURIComponent(book.id)}`, { signal });
+    const response = await api(`${API.interview}/${encodeURIComponent(book.id)}`, { signal });
     if (!response.ok) return;
     const { instructions } = await response.json();
     if (!signal.aborted) sendConversationItem(call, "system", [{ type: ITEM.text, text: instructions }]);
@@ -345,7 +346,7 @@ async function updateSession(call, wanted) {
   };
   call.updating = update;
   try {
-    const response = await fetch(API.sessionConfig, {
+    const response = await api(API.sessionConfig, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(update.options),

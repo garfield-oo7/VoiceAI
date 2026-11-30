@@ -1,11 +1,11 @@
-import { requireSignIn } from "../auth.js";
+import { api as authFetch, requireSignIn } from "../auth.js";
 import { GENRES, IMAGE_STYLES, PALETTES, isHexColour } from "./style-options.js";
 import { dominantColours, sampleColours } from "./palette.js";
 import { makeCollage } from "./makers/collage.js";
 import { renderBook } from "./makers/storybook.js";
 import { makeVideo } from "./makers/video.js";
 
-await requireSignIn();
+await requireSignIn({ needsKey: true });
 
 const MAX_FILES = 20;
 const STYLE_KEY = "sidekick.create.style";
@@ -261,7 +261,7 @@ function selectKind(value) {
 
 /** fetch that returns the JSON reply, or throws its error message with the HTTP status. */
 async function api(url, init) {
-  const response = await fetch(url, init);
+  const response = await authFetch(url, init);
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw Object.assign(new Error(result.error || `Request failed (${response.status}).`), { status: response.status });
   return result;
@@ -613,7 +613,7 @@ function addFiles(files) {
 }
 
 async function request(endpoint, body, blob = false, signal) {
-  const response = await fetch(`../api/create/${endpoint}`, body && {
+  const response = await authFetch(`../api/create/${endpoint}`, body && {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

@@ -1,3 +1,4 @@
+import { api } from "./auth.js";
 import { JPEG_PREFIX } from "./shared.js";
 
 const SCRAPBOOK_KEY = "sidekick.scrapbook";
@@ -12,19 +13,35 @@ const PHOTO_STORE = "photos";
 
 /** Renderers app.js registers at boot, so the store never imports the UI. */
 const hooks = {};
-/** Called once the page may reach the server: loading photos also syncs old-format memories to the trip folder. */
-export function connectStore({ renderHistory, renderMemories }) {
+/**
+ * Where conversations and memories are kept. The owner's (and an open host's) stay on the device: localStorage, with
+ * photos in IndexedDB. A guest's stay in the tab and nothing of the device's is read: the chats in sessionStorage,
+ * the memories only in memory, so the browser drops them with the tab.
+ */
+let device = true;
+let saved = null;
+
+/** Called once the page may reach the server and knows who signed in. Loading photos also syncs old-format memories to
+ * the trip folder. */
+export function connectStore({ renderHistory, renderMemories, kind }) {
   Object.assign(hooks, { renderHistory, renderMemories });
-  photosReady = loadPhotos();
+  device = kind !== "guest";
+  try {
+    saved = device ? localStorage : sessionStorage;
+  } catch {}
+  sessions = loadHistory();
+  activeConversation = sessions.find(({ id }) => id === readActive()) ?? null;
+  memories = device ? loadMemories() : [];
+  photosReady = device ? loadPhotos() : Promise.resolve();
 }
 
-export let sessions = loadHistory();
-export let activeConversation = sessions.find(({ id }) => id === readActive()) ?? null;
+export let sessions = [];
+export let activeConversation = null;
 /**
  * Memories newest first: `{ id, label, caption, time, source, shared, image }`, `image` a JPEG data URL once its photo
  * is loaded, `shared` once the user put it in the Library.
  */
-export let memories = loadMemories();
+export let memories = [];
 /**
  * True once the photo store is open and the old inline photos have moved into it; until then, and when IndexedDB
  * cannot be used, the scrapbook keeps its photos inline, as before.
@@ -140,13 +157,16 @@ async function loadPhotos() {
 }
 
 function saveMemories(list = memories) {
+  if (!device) return;
   const entries = photoDb ? list.map(({ image, ...entry }) => entry) : list;
   localStorage.setItem(SCRAPBOOK_KEY, JSON.stringify(entries));
 }
 
+/** Send a memory to the owner's trip folder. A guest's never leave their tab. */
 export async function syncMemory(memory) {
+  if (!device) return;
   try {
-    const response = await fetch("/memories", {
+    const response = await api("/memories", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(memory),
@@ -191,6 +211,7 @@ export async function addMemory(memory, source) {
 export async function markShared(memory) {
   memory.shared = true;
   await photosReady;
+  if (!device) return;
   try {
     const stored = JSON.parse(localStorage.getItem(SCRAPBOOK_KEY));
     const entry = Array.isArray(stored) && stored.find((item) => item?.id === memory.id ||
@@ -205,7 +226,7 @@ export async function markShared(memory) {
 
 function loadHistory() {
   try {
-    const stored = JSON.parse(localStorage.getItem(HISTORY_KEY));
+    const stored = JSON.parse(saved.getItem(HISTORY_KEY));
     return Array.isArray(stored) ? stored.filter((item) => typeof item?.id === "string" && Number.isFinite(Date.parse(new Date(item.startedAt))) && Array.isArray(item.turns)) : [];
   } catch {
     return [];
@@ -215,7 +236,7 @@ function loadHistory() {
 export function saveHistory() {
   sessions = sessions.slice(0, MAX_SESSIONS);
   try {
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(sessions));
+    saved.setItem(HISTORY_KEY, JSON.stringify(sessions));
   } catch (error) {
     console.warn("Could not save history.", error);
   }
