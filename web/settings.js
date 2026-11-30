@@ -15,7 +15,8 @@ const voiceName = document.querySelector("#voice-name");
 const voiceTier = document.querySelector("#voice-tier");
 const voiceBackdrop = voiceControl.querySelector(".voice-backdrop");
 const voiceOptions = document.querySelector("#voice-options");
-export const allowInterrupt = document.querySelector("#allow-interrupt");
+const allowInterrupt = document.querySelector("#allow-interrupt");
+const cues = document.querySelector("#cues");
 const voiceHint = document.querySelector("#voice-hint");
 const voiceSheet = matchMedia("(max-width: 699px)");
 
@@ -31,7 +32,16 @@ function changed() {
 
 try {
   allowInterrupt.checked = localStorage.getItem("sidekick.allowInterrupt") === "true";
+  cues.checked = localStorage.getItem("sidekick.cues") === "true";
 } catch {}
+
+/** Earcons and vibration on connect, talk and end: off unless chosen. */
+export function cuesEnabled() {
+  return cues.checked;
+}
+cues.addEventListener("change", () => {
+  try { localStorage.setItem("sidekick.cues", String(cues.checked)); } catch {}
+});
 
 function setupVoiceOptions(container, preference, options, fallback, display = (value) => options[value]) {
   const key = "sidekick." + preference;
@@ -95,15 +105,26 @@ export function renderVoicePill() {
 }
 renderVoicePill();
 
+/** On a phone the menu is a modal sheet: Tab stays inside it, and Escape or the backdrop returns focus to the pill. */
 function toggleVoiceMenu(open, restoreFocus = true) {
   if (open === !voiceMenu.hidden) return;
   voiceMenu.hidden = voiceBackdrop.hidden = !open;
+  voiceMenu.setAttribute("aria-modal", String(open && voiceSheet.matches));
   voicePill.setAttribute("aria-expanded", String(open));
   if (open) (voiceSheet.matches ? voiceMenu : voiceSearch).focus();
   else if (restoreFocus) voicePill.focus();
 }
 
 voicePill.addEventListener("click", () => toggleVoiceMenu(voiceMenu.hidden));
+voiceMenu.addEventListener("keydown", (event) => {
+  if (event.key !== "Tab" || !voiceSheet.matches) return;
+  const stops = [...voiceMenu.querySelectorAll("button, input")].filter((stop) => !stop.disabled && stop.getClientRects().length);
+  const [first, last] = [stops[0], stops.at(-1)];
+  const edge = event.shiftKey ? [first, voiceMenu].includes(document.activeElement) : document.activeElement === last;
+  if (!first || !edge) return;
+  event.preventDefault();
+  (event.shiftKey ? last : first).focus();
+});
 voiceSearch.addEventListener("input", () => {
   const query = voiceSearch.value.trim().toLowerCase();
   for (const button of voiceOptions.children) button.hidden = !button.textContent.toLowerCase().includes(query);

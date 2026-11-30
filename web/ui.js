@@ -23,6 +23,7 @@ const backToChat = document.querySelector("#back-to-chat");
 const pastChatDelete = document.querySelector("#past-chat-delete");
 const transcript = document.querySelector("#transcript");
 const transcriptPanel = document.querySelector("#transcript-panel");
+const announcer = document.querySelector("#announcer");
 const welcome = document.querySelector("#welcome");
 const stage = document.querySelector(".stage");
 const callViews = document.querySelector("#call-views");
@@ -105,6 +106,8 @@ export function addTranscript(role, text, { lines, id, append = false, partial =
   }
   line.textContent = append ? line.textContent + text : text;
   line.parentElement.toggleAttribute("data-live", partial);
+  // The log is not a live region (streamed words would be read in fragments): each finished line is announced once.
+  if (!append && !partial) announcer.textContent = `${role === "user" ? "You" : BRAND}: ${text}`;
   line.after(...turnDetails(details, { live: true }));
   renderTranscriptState();
   if (followTranscript) transcriptPanel.scrollTop = transcriptPanel.scrollHeight;

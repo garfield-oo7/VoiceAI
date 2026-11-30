@@ -1,3 +1,4 @@
+import { cuesEnabled } from "../settings.js";
 import { renderCallView } from "../ui.js";
 import { audioUnlock, currentCall, playSpeaker } from "./transport.js";
 
@@ -131,6 +132,33 @@ export function measureLevel(name, stream) {
     meter.analysers.set(name, analyser);
   } catch (error) {
     console.warn("Could not measure a voice level.", error);
+  }
+}
+
+/** Short, quiet earcons and a buzz, behind the "Sounds and vibration" setting. */
+const CUES = { connect: [660, 880], listen: [880], end: [660, 440] };
+let cueContext = null;
+export function cue(kind) {
+  if (!cuesEnabled()) return;
+  navigator.vibrate?.(kind === "end" ? [25, 40, 25] : 20);
+  try {
+    cueContext ??= new AudioContext();
+    void cueContext.resume();
+    let at = cueContext.currentTime + 0.02;
+    for (const frequency of CUES[kind]) {
+      const tone = cueContext.createOscillator();
+      const gain = cueContext.createGain();
+      tone.frequency.value = frequency;
+      gain.gain.setValueAtTime(0, at);
+      gain.gain.linearRampToValueAtTime(0.05, at + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.09);
+      tone.connect(gain).connect(cueContext.destination);
+      tone.start(at);
+      tone.stop(at + 0.1);
+      at += 0.11;
+    }
+  } catch (error) {
+    console.warn("Could not play a sound cue.", error);
   }
 }
 

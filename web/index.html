@@ -124,7 +124,7 @@
             </div>
           </section>
           <section class="transcript-panel" id="transcript-panel" aria-label="Conversation" tabindex="0" hidden>
-            <ol id="transcript" role="log" aria-label="Messages"></ol>
+            <ol id="transcript" role="log" aria-label="Messages" aria-live="off"></ol>
           </section>
 
           <div class="compose">
@@ -162,6 +162,7 @@
                     </div>
                     <div class="voice-tiers" id="talk-options" role="group" aria-label="Microphone mode"></div>
                     <label class="interrupt-setting"><input id="allow-interrupt" type="checkbox"> Let me interrupt (use earphones)</label>
+                    <label class="interrupt-setting"><input id="cues" type="checkbox"> Sounds and vibration</label>
                   </div>
                 </div>
                 <button class="end-call" id="stop-voice" type="button" aria-label="End voice" title="End voice" hidden>End</button>
@@ -189,6 +190,7 @@
         </div>
       </section>
       <audio id="speaker" preload="auto" src="silence.wav"></audio>
+      <p class="visually-hidden" id="announcer" role="status"></p>
     </main>
     <main class="library" id="library" aria-labelledby="library-title" hidden>
       <header class="library-header">

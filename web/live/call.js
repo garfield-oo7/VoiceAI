@@ -5,7 +5,7 @@ import { renderVoicePill, selectedOptions } from "../settings.js";
 import { openConversation, recordTurn } from "../store.js";
 import { addTranscript, clearAnswerChips, removeLiveRow, renderHistory } from "../ui.js";
 import { finishSpeech, followSpeech, listenSpeech, renderSpeech, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
-import { measureLevel, render, setStatus, startLevels, stopLevels } from "./stage.js";
+import { cue, measureLevel, render, setStatus, startLevels, stopLevels } from "./stage.js";
 import { runTool } from "./tools.js";
 import {
   audioUnlock, currentCall, EVENT, ITEM, playSpeaker, refreshSoundOutputs, send, sendConversationItem, setCurrentCall,
@@ -173,6 +173,7 @@ export function setMuted(muted) {
   if (!call || call.mic.ptt) return;
   call.mic.userMuted = muted;
   applyMic(call);
+  if (!muted) cue("listen");
   step(call);
 }
 
@@ -510,6 +511,7 @@ export function stopCall(message = "Stopped", state = "idle") {
   speaker.muted = false;
   speaker.srcObject = null;
   audioUnlock.hidden = true;
+  cue("end");
   renderHistory();
   setStatus(message, state);
 }
@@ -620,7 +622,10 @@ async function connect(call, { greet }) {
     for (const turn of call.conversation.turns.slice(-CHAT_TURNS)) sendVoiceContext(call, turn);
     void sendInterview(call);
     if (greet && !call.conversation.turns.length) call.queue.push(newTurn(call, "greeting"));
-    if (greet) hooks.shareWithCall(call.conversation);
+    if (greet) {
+      cue("connect");
+      hooks.shareWithCall(call.conversation);
+    }
     step(call);
   };
   channel.onclose = () => {
@@ -690,6 +695,7 @@ export function beginTalking() {
   accept(call, newTurn(call, "ptt"));
   Object.assign(call.mic, { held: true, heldAt: performance.now() });
   applyMic(call);
+  cue("listen");
   render(call);
   return true;
 }
