@@ -460,11 +460,12 @@ function handleEvent(call, event) {
       const sources = turn?.sources;
       if (turn) turn.sources = null;
       addTranscript("assistant", event.transcript, { lines: call.lines, id: event.item_id, sources });
+      // The final text is a new node: place the marks (and a cut made earlier) on it before reading what was heard.
+      renderSpeech(call);
       const record = recordTurn(call.conversation, "assistant", keptText(call, event.response_id, event.transcript), { sources });
       call.reply = { responseId: event.response_id, record };
       call.interview.spoken += 1;
       if (BOOK_SUMMARY.test(event.transcript)) call.interview.summarized = true;
-      renderSpeech(call);
       break;
     }
     case EVENT.playbackStarted: {
@@ -552,8 +553,6 @@ function handleEvent(call, event) {
       // Our own cancel can race the response's end; that is not worth showing.
       if (error?.code === "response_cancel_not_active") break;
       if (error?.event_id && error.event_id === call.updating?.eventId) call.updating = null;
-      // A commit the server refused gets no committed event, so it leaves the queue of releases waiting for one.
-      call.commits = call.commits.filter(({ id }) => error?.event_id !== `commit_${id}`);
       if (call.response && !call.response.id && error?.event_id === call.response.eventId) {
         const { turn } = call.response;
         call.response = null;
@@ -790,7 +789,7 @@ export function endTalking(commit) {
   if (!commit || performance.now() - call.mic.heldAt < 200) {
     send(call, { type: EVENT.clearInput });
     drop(call, turn);
-  } else if (send(call, { type: EVENT.commitInput, event_id: `commit_${turn.id}` })) {
+  } else if (send(call, { type: EVENT.commitInput })) {
     // Released: the reply is owed now, without waiting for the caption.
     Object.assign(turn, { stopped: true, owes: true, phase: "settling" });
     call.commits.push(turn);
