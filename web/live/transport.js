@@ -36,6 +36,8 @@ import { API } from "../shared.js";
 
 const SINK_KEY = "sidekick.sinkId";
 const CONNECT_TIMEOUT_MS = 20_000;
+/** A session minted ahead is used only with this much of its life left; one with no stated life counts as this long. */
+const WARM_MARGIN_MS = 60_000;
 
 export const speaker = document.querySelector("#speaker");
 export const audioUnlock = document.querySelector("#audio-unlock");
@@ -152,15 +154,39 @@ async function mintSession(options, signal) {
   throw plain(response.status === 503 ? "Voice isn't set up on this server yet." : "Sidekick couldn't start a voice session. Tap Retry.");
 }
 
+/** A session minted before the tap, for the options it was minted with: Start then skips the mint (about 0.5 s). */
+let warm = null;
+
+/** Mint a session ahead for `options`, unless a fresh one for them is already held or on its way. */
+export function warmSession(options) {
+  const key = JSON.stringify(options);
+  if (warm?.key === key && Date.now() < warm.usableUntil) return;
+  const entry = { key, usableUntil: Infinity, session: mintSession(options) };
+  warm = entry;
+  entry.session.then(({ expiresIn }) => {
+    entry.usableUntil = Date.now() + Math.max(0, (Number.isFinite(expiresIn) ? expiresIn * 1000 : WARM_MARGIN_MS * 2) - WARM_MARGIN_MS);
+  }, () => {
+    if (warm === entry) warm = null;
+  });
+}
+
+/** The session for a new call: the warm one when it matches and has life left (each is used once), else a new mint. */
+function takeSession(options, signal) {
+  const entry = warm;
+  warm = null;
+  if (entry?.key !== JSON.stringify(options) || Date.now() >= entry.usableUntil) return mintSession(options, signal);
+  return entry.session.catch(() => mintSession(options, signal));
+}
+
 /**
- * Open a Realtime session on a new peer for `call`. /session and the offer start together, and the peer offers an
- * audio sender with no track yet: the mic joins it by replaceTrack whenever the caller has one, so a permission prompt
- * never holds up the connection. `call.peer`, `call.channel` and `call.sender` are set at once, so stopping the call
+ * Open a Realtime session on a new peer for `call`, on the session minted ahead unless `fresh`. The session and the
+ * offer start together, and the peer offers an audio sender with no track yet: the mic joins it by replaceTrack
+ * whenever the caller has one, so a permission prompt never holds up the connection. `call.peer`, `call.channel` and `call.sender` are set at once, so stopping the call
  * closes them. Resolves when the data channel opens; rejects (plain words via plainError) on any failure before that.
  * After that, a lost connection is reported once through `onLost`. Every handler ignores a peer that is no longer the call's.
  */
-export async function openPeer(call, { options, signal, onMessage, onTrack, onLost }) {
-  const session = mintSession(options, signal);
+export async function openPeer(call, { options, signal, onMessage, onTrack, onLost, fresh = false }) {
+  const session = fresh ? mintSession(options, signal) : takeSession(options, signal);
   // It is awaited only after the offer is made; this keeps an early failure from reading as unhandled meanwhile.
   session.catch(() => {});
   const peer = new RTCPeerConnection();

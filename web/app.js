@@ -9,7 +9,9 @@ import {
 import {
   attachments, cancelText, dropAttachments, sendText, setTextStatus, shareWithCall, textRequest, updateSendButton,
 } from "./chat.js";
-import { applySettings, beginTalking, connectCall, endTalking, setMuted, startCall, stopCall, stopSidekick } from "./live/call.js";
+import {
+  applySettings, beginTalking, connectCall, endTalking, setMuted, startCall, stopCall, stopSidekick, warmCall,
+} from "./live/call.js";
 import { connectSettings } from "./settings.js";
 import { connectStage, setStatus } from "./live/stage.js";
 import { refreshSoundOutputs } from "./live/transport.js";
@@ -47,6 +49,9 @@ window.addEventListener("pagehide", () => {
   releaseCamera();
 });
 window.addEventListener("pageshow", () => updateCamera());
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") warmCall();
+});
 
 function resetConversation() {
   stopCall();
@@ -95,6 +100,7 @@ syncHistoryView();
 
 void updateCamera();
 void refreshSoundOutputs();
+warmCall();
 renderMemories();
 
 if (demo) {

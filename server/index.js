@@ -191,7 +191,10 @@ app.post("/session", express.json(), async (req, res) => {
       result = await mintClientSecret(model, apiKey, options);
     }
     if (result.ok && typeof result.body.value === "string" && result.body.value) {
-      return res.json({ value: result.body.value, model });
+      // Seconds the secret stays usable, on the server's clock, so a page can mint one before the user taps Start.
+      const { expires_at: expiresAt } = result.body;
+      const expiresIn = Number.isFinite(expiresAt) ? Math.floor(expiresAt - Date.now() / 1000) : undefined;
+      return res.json({ value: result.body.value, model, expiresIn });
     }
     console.error("Realtime client secret request failed.", result.status, result.body.error?.code);
   } catch (error) {

@@ -1,5 +1,5 @@
 import { uploadLibraryImage } from "../library.js";
-import { API, CHAT_TURNS, stopTracks } from "../shared.js";
+import { API, CHAT_TURNS, demo, stopTracks } from "../shared.js";
 import { camera, captureFrame, flashShutter } from "../camera.js";
 import { renderVoicePill, selectedOptions } from "../settings.js";
 import { amendTurn, openConversation, recordTurn } from "../store.js";
@@ -9,7 +9,7 @@ import { cue, measureLevel, render, setStatus, startLevels, stopLevels } from ".
 import { runTool } from "./tools.js";
 import {
   audioUnlock, currentCall, EVENT, ITEM, openMic, openPeer, plainError, playSpeaker, refreshSoundOutputs, send,
-  sendConversationItem, setCurrentCall, speaker,
+  sendConversationItem, setCurrentCall, speaker, warmSession,
 } from "./transport.js";
 
 const MIC_RESUME_DELAY_MS = 400;
@@ -262,7 +262,7 @@ function adopt(call, options) {
 /** A settings change during a call: pace, language and interrupt mode go out now; voice, model and mode reconnect. */
 export function applySettings() {
   const call = currentCall;
-  if (!call) return;
+  if (!call) return warmCall();
   reconcileSettings(call);
   renderVoicePill();
   step(call);
@@ -591,6 +591,12 @@ export function stopCall(message = "Stopped", state = "idle", { retry = false } 
   cue("end");
   renderHistory();
   setStatus(message, state, { retry });
+  warmCall();
+}
+
+/** With no call live, mint the next call's session ahead for the options selected now, so Start skips that wait. */
+export function warmCall() {
+  if (!currentCall && !demo && navigator.mediaDevices?.getUserMedia && window.RTCPeerConnection) warmSession(selectedOptions());
 }
 
 /** A call that could not start or went on failing: say why in plain words, with Retry. */
@@ -666,7 +672,7 @@ export async function startCall() {
  * openPeer), and the call goes live once the channel is open and the mic is in. It runs again on a reconnect.
  * `greet`: a new call, so an empty conversation gets a greeting and files attached before the call are shared.
  */
-async function connect(call, { greet, mic }) {
+async function connect(call, { greet, mic, fresh = false }) {
   if (call.link !== "reconnecting") call.link = "connecting";
   render(call);
   // Only a mic that is slow to come (the browser is asking) says so; a granted one arrives in about 50 ms.
@@ -680,6 +686,7 @@ async function connect(call, { greet, mic }) {
   const opened = openPeer(call, {
     options: call.options,
     signal: call.abort.signal,
+    fresh,
     onMessage: (data) => receive(call, data),
     onTrack: ({ streams, track }) => {
       speaker.srcObject = streams[0] || new MediaStream([track]);
@@ -747,7 +754,7 @@ async function relink(call) {
   speaker.muted = false;
   renderVoicePill();
   try {
-    await connect(call, { greet: false, mic: Promise.resolve(call.micStream) });
+    await connect(call, { greet: false, fresh: true, mic: Promise.resolve(call.micStream) });
   } catch (error) {
     failCall(call, error);
   }
