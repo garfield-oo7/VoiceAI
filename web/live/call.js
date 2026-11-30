@@ -307,18 +307,17 @@ async function updateSession(call, wanted) {
 }
 
 /**
- * What the history keeps of a reply: all of it, or of a stopped one only the words heard before the cut (B1's cut marks),
- * and nothing when it never played or the cut cannot be placed. Before the cut is known it keeps all; keepHeard trims it.
+ * What the history keeps of a reply: all of it; of a cut one (stopped, or talked over) only the words heard before the
+ * cut (B1's cut marks), or nothing when the cut cannot be placed; and nothing of a stopped one that never played.
  */
 function keptText(call, responseId, transcript) {
-  if (!call.cancelled.has(responseId)) return transcript;
   const speech = call.speech?.response === responseId ? call.speech : null;
-  if (!speech || speech.startedAt === null) return "";
-  if (speech.cutMs === null) return transcript;
-  return heardWords(speech) ?? "";
+  if (speech && speech.cutMs !== null) return heardWords(speech) ?? "";
+  if (call.cancelled.has(responseId) && (speech?.startedAt ?? null) === null) return "";
+  return transcript;
 }
 
-/** A stopped reply: trim its history turn to what was heard, so a reconnect replays only that. */
+/** A reply cut or stopped after its turn was recorded: trim the record to what was heard, so a reconnect replays only that. */
 function keepHeard(call, responseId) {
   const reply = call.reply;
   if (reply?.responseId !== responseId || !reply.record) return;
