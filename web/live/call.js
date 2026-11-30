@@ -94,14 +94,14 @@ export function isSpeechRequest(text, { interview = false } = {}) {
 export async function sendInterview(call) {
   const book = call.conversation.book;
   if (!book?.looked) return;
+  const { signal } = call.attempt;
   try {
-    const { signal } = call.attempt;
     const response = await fetch(`${API.interview}/${encodeURIComponent(book.id)}`, { signal });
     if (!response.ok) return;
     const { instructions } = await response.json();
     if (!signal.aborted) sendConversationItem(call, "system", [{ type: ITEM.text, text: instructions }]);
   } catch (error) {
-    if (!call.attempt.signal.aborted) console.warn("Could not send the book interview to the voice call.", error);
+    if (!signal.aborted) console.warn("Could not send the book interview to the voice call.", error);
   }
 }
 
@@ -214,12 +214,12 @@ function drop(call, turn) {
 }
 
 /**
- * (Re)start the candidate's hold timer. One still talking holds while its words so far do not count yet; one that has
+ * (Re)start the candidate's hold timer. One still talking holds while its words so far do not count; one that has
  * stopped always holds, until it settles (a lone streamed word waits for its final caption, which may never come).
  */
 function holdCandidate(call, turn) {
   clearTimeout(turn.holdTimer);
-  if (call.heard !== turn || (!turn.stopped && heardSpeech(call, saidSoFar(turn)))) return;
+  if (call.heard !== turn || (!turn.stopped && heardSpeech(call, turn.caption))) return;
   turn.holdTimer = setTimeout(() => {
     if (call.heard !== turn) return;
     drop(call, turn);
@@ -700,9 +700,13 @@ export function warmCall() {
   if (navigator.mediaDevices?.getUserMedia && window.RTCPeerConnection) warmSession(selectedOptions());
 }
 
+/** Conversations whose call failed while it still owed a reply (typed while reconnecting): Retry answers them. */
+const owing = new WeakSet();
+
 /** A call that could not start or went on failing: say why in plain words, with Retry. */
 function failCall(call, error) {
   if (currentCall !== call) return;
+  if ((unfinished(call.turn) && call.turn.owes) || call.queue.length) owing.add(call.conversation);
   console.warn("Voice call failed.", error);
   stopCall(plainError(error), "error", { retry: true });
 }
@@ -767,7 +771,7 @@ export async function startCall() {
  * openPeer). Once the channel is open and the mic is in, the conversation is replayed and the interview sent, and only
  * then does the call go live, so no reply is asked for ahead of them. It runs again on a reconnect; it returns early
  * when its generation (`call.attempt`) is superseded. The first time a call goes live, an empty conversation gets a
- * greeting and an unanswered last question is answered.
+ * greeting, and a reply the last call failed to give is given.
  */
 async function connect(call, { fresh = false } = {}) {
   const { attempt } = call;
@@ -825,7 +829,7 @@ async function connect(call, { fresh = false } = {}) {
     call.wasLive = true;
     const last = call.conversation.turns.at(-1);
     if (!last) call.queue.push(newTurn(call, "greeting"));
-    else if (last.role === "user" && !call.queue.length) call.queue.push(newTurn(call, "resume"));
+    else if (owing.delete(call.conversation)) call.queue.push(newTurn(call, "resume"));
     cue("connect");
   }
   // Files that finished uploading while the call was away go to it now.
@@ -908,7 +912,7 @@ function unlink(call, { lost = false, suspend = false } = {}) {
   call.attempt = new AbortController();
   // A reply still playing is cut where it is: its record keeps only the words heard, so the replay sends only those.
   const speech = call.output && call.speech?.response === call.output.responseId ? call.speech : null;
-  if (speech && speech.startedAt !== null && speech.cutMs === null) {
+  if (speech && speech.startedAt !== null && speech.cutMs === null && globalThis.CSS?.highlights) {
     speech.cutMs = performance.now() - speech.startedAt;
     renderSpeech(call);
     keepHeard(call, speech.response);
