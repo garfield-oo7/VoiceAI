@@ -94,7 +94,7 @@ async function elevenLabsAudio(path, body, env, timeout) {
     method: "POST",
     headers: { "xi-api-key": key(env, "ELEVENLABS_API_KEY"), "Content-Type": "application/json", Accept: "audio/mpeg" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeout),
+    signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(env.signal ? [env.signal] : [])]),
   });
   if (!response.ok) throw await failure("ElevenLabs", response);
   const audio = Buffer.from(await response.arrayBuffer());
@@ -201,6 +201,12 @@ export async function pickVoices(cast, { language }, env) {
   return designVoices(cast, env, (task) => withRetry(() => elevenLabsSlot(task)));
 }
 
+/** Whether a guest may narrate with this voice: the default narrator or one of ElevenLabs' premade voices. */
+export async function guestVoice(voiceId, env) {
+  if (voiceId === undefined || voiceId === DEFAULT_NARRATOR) return true;
+  return (await voices(env)).some((voice) => voice.voice_id === voiceId && voice.category === "premade");
+}
+
 function imageBytes(b64) {
   const image = Buffer.from(b64 ?? "", "base64");
   if (!image.length) throw new Error("OpenAI Images returned no image");
@@ -251,13 +257,17 @@ export async function illustrate({ prompt, refImages = [], imageStyle, size = "1
         const png = image[0] === 0x89 && image[1] === 0x50;
         body.append("image[]", new Blob([image], { type: png ? "image/png" : "image/jpeg" }), `ref-${index + 1}.${png ? "png" : "jpg"}`);
       });
-      headers = { Authorization: headers.Authorization };
+      // Sent as bytes, not a streamed FormData: Node 26's fetch crashes the process (ERR_INVALID_STATE, uncaught)
+      // when a FormData request starts on a signal that is already aborted, as a stopped guest job's is.
+      const packed = new Response(body);
+      headers = { Authorization: headers.Authorization, "Content-Type": packed.headers.get("Content-Type") };
+      body = Buffer.from(await packed.arrayBuffer());
     }
     const response = await fetch(`${OPENAI}/images/${refImages.length ? "edits" : "generations"}`, {
       method: "POST",
       headers,
       body,
-      signal: AbortSignal.timeout(150_000),
+      signal: AbortSignal.any([AbortSignal.timeout(150_000), ...(env.signal ? [env.signal] : [])]),
     });
     if (!response.ok) throw await failure("OpenAI Images", response);
     return response;

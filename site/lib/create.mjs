@@ -222,7 +222,7 @@ async function elevenLabsTimed(path, body, env) {
     method: "POST",
     headers: { "xi-api-key": apiKey, "Content-Type": "application/json" },
     body: JSON.stringify({ ...body, model_id: TIMED_MODEL }),
-    signal: AbortSignal.timeout(90_000),
+    signal: AbortSignal.any([AbortSignal.timeout(90_000), ...(env.signal ? [env.signal] : [])]),
   });
   if (!response.ok) {
     await response.body?.cancel();

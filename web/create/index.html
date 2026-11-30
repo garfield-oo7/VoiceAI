@@ -4,21 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Create · Sidekick</title>
-  <script>
-    (() => {
-      const system = matchMedia("(prefers-color-scheme: dark)");
-      const override = new URLSearchParams(location.search).get("theme");
-      let saved;
-      try { saved = localStorage.getItem("sidekick.theme"); } catch {}
-      const preference = [override, saved].find((theme) => ["system", "light", "dark"].includes(theme));
-      function applyTheme() {
-        document.documentElement.dataset.theme =
-          preference === "light" || preference === "dark" ? preference : system.matches ? "dark" : "light";
-      }
-      applyTheme();
-      system.addEventListener("change", applyTheme);
-    })();
-  </script>
+  <script src="../theme.js"></script>
   <link rel="stylesheet" href="../style.css">
   <link rel="stylesheet" href="create.css">
   <script type="module" src="create.js"></script>

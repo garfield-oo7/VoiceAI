@@ -19,7 +19,7 @@ export async function structured({ model, effort, instructions, content, name, s
       input: [{ role: "user", content }],
       text: { format: { type: "json_schema", name, strict: true, schema } },
     }),
-    signal: AbortSignal.timeout(timeout),
+    signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(env.signal ? [env.signal] : [])]),
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {

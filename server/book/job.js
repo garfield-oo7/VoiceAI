@@ -5,7 +5,7 @@ import { lookup } from "../lookup.js";
 import { ambience, illustrate, limit, music, narratePage, pickVoices } from "./media.js";
 import { FFMPEG } from "./ingest.js";
 import { planBook } from "./plan.js";
-import { bookDir, getJob, mediaUrl, step, update } from "./store.js";
+import { bookDir, loadJob, mediaUrl, step, update } from "./store.js";
 
 const ART = { size: "1536x1024", quality: "medium", cover: "gpt-image-2.6-sunburst", page: "gpt-image-2.6-flare", sheet: "gpt-image-2.6-sunburst" };
 /** Rough previews to stream while a picture draws: more for the cover, the first thing the reader sees. */
@@ -19,6 +19,9 @@ const BED_LOUDNESS = { lufs: -24, truePeak: -2, maxGain: 30 };
 /** At most this many ElevenLabs requests per book, so two books together stay under the account's cap. */
 const ELEVENLABS_PER_BOOK = 3;
 const running = new Map();
+
+/** Step errors are saved in job.json and logged: never with a key in them. */
+const redact = (text) => String(text).replace(/sk-[A-Za-z0-9_*-]{4,}/g, "sk-…");
 
 const assetsDir = (id) => path.join(bookDir(id), "assets");
 
@@ -189,29 +192,34 @@ const MEDIA = {
   },
 };
 
-/** Run one step unless it is already done; record its outcome. Returns true when the step succeeded. */
-async function runStep(job, item, work) {
+/** Run one step unless it is already done; record its outcome. Returns true when the step succeeded. A stopped job
+ * (its guest left) starts no more steps. */
+async function runStep(job, item, work, signal) {
   if (item.state === "done") return true;
+  if (signal?.aborted) return false;
   const started = Date.now();
   try {
     await work();
     await update(job.id, () => Object.assign(item, { state: "done", error: null, ms: Date.now() - started }));
     return true;
   } catch (error) {
-    console.error(`Book ${job.id} ${item.kind}${item.target ? ` ${item.target}` : ""} failed.`, error.message);
-    await update(job.id, () => Object.assign(item, { state: "failed", error: error.message, ms: Date.now() - started }));
+    const message = redact(error.message);
+    console.error(`Book ${job.id} ${item.kind}${item.target ? ` ${item.target}` : ""} failed.`, message);
+    await update(job.id, () => Object.assign(item, { state: "failed", error: message, ms: Date.now() - started }));
     return false;
   }
 }
 
-async function run(id, { env }) {
-  const job = await getJob(id);
+async function run(id, { env: callerEnv, signal }) {
+  // The provider fetches read env.signal, so stopping the job also cuts off the request in flight.
+  const env = signal ? { ...callerEnv, signal } : callerEnv;
+  const job = await loadJob(id);
   const find = (kind) => job.steps.find((item) => item.kind === kind);
   if (find("research")) {
     await runStep(job, find("research"), async () => {
       const found = await research(job, env);
       await update(id, () => { job.research = found; });
-    });
+    }, signal);
   }
   const planned = await runStep(job, find("planning"), async () => {
     const book = await planBook(job, assetsDir(id), env);
@@ -220,12 +228,12 @@ async function run(id, { env }) {
       job.book = book;
       job.steps = [...job.steps.filter((item) => !MEDIA[item.kind]), ...mediaSteps(book)];
     });
-  });
+  }, signal);
   if (!planned) {
     await update(id, () => Object.assign(job, { status: "failed", error: `Planning failed: ${find("planning").error}` }));
     return;
   }
-  if (job.book.cast.some(({ voiceId }) => !voiceId)) {
+  if (job.book.cast.some(({ voiceId }) => !voiceId) && !signal?.aborted) {
     try {
       const cast = await pickVoices(structuredClone(job.book.cast), { language: job.book.language }, env);
       await update(id, () => { job.book.cast = cast; });
@@ -235,26 +243,28 @@ async function run(id, { env }) {
   }
   const elevenLabs = limit(ELEVENLABS_PER_BOOK);
   const art = limit(3);
-  const media = (item) => () => runStep(job, item, () => MEDIA[item.kind](job, item.target, env));
+  const media = (item) => () => runStep(job, item, () => MEDIA[item.kind](job, item.target, env), signal);
   // Pages wait for the character sheet; if it fails they draw without it.
-  const sheet = find("sheet") ? runStep(job, find("sheet"), () => MEDIA.sheet(job, null, env)) : Promise.resolve();
+  const sheet = find("sheet") ? runStep(job, find("sheet"), () => MEDIA.sheet(job, null, env), signal) : Promise.resolve();
   await Promise.all([sheet, ...job.steps.filter((item) => MEDIA[item.kind] && item.kind !== "sheet" && item.state !== "done").map((item) =>
     (item.kind === "art" ? sheet.then(() => art(media(item))) : elevenLabs(media(item))))]);
-  await update(id, () => Object.assign(job, { status: "ready" }));
+  await update(id, () => Object.assign(job, signal?.aborted ? { status: "failed", error: "The book was stopped." } : { status: "ready" }));
 }
 
-/** Start or resume a job's background run, spending `ctx.env`. A second call while it runs is a no-op. The ctx stays
- * off the job, which is saved whole to job.json. */
+/** Start or resume a job's background run, spending `ctx.env`; `ctx.signal` stops it. A second call while it runs is
+ * a no-op. The ctx stays off the job, which is saved whole to job.json. Returns the run, which never rejects. */
 export function start(id, ctx) {
-  if (running.has(id)) return;
+  if (running.has(id)) return running.get(id);
   const task = run(id, ctx)
     .catch(async (error) => {
-      console.error(`Book ${id} failed.`, error);
-      await update(id, (job) => Object.assign(job, { status: "failed", error: `The book could not be made: ${error.message}` }))
+      const message = redact(error.message);
+      console.error(`Book ${id} failed.`, message);
+      await update(id, (job) => Object.assign(job, { status: "failed", error: `The book could not be made: ${message}` }))
         .catch(() => {});
     })
     .finally(() => running.delete(id));
   running.set(id, task);
+  return task;
 }
 
 export const isRunning = (id) => running.has(id);

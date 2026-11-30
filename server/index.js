@@ -2,7 +2,7 @@ import express from "express";
 import { mkdir, readFile, rename, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { authRouter, frameToken, guard, requirePrincipal, resolvePrincipal } from "./auth.js";
+import { authRouter, frameToken, guard, ownerOnly, requirePrincipal, resolvePrincipal } from "./auth.js";
 import library from "./library.js";
 import createRouter from "./create.js";
 import lookupRouter, { WEB_SEARCH_TOOL, readOutput } from "./lookup.js";
@@ -116,9 +116,9 @@ function interviewInstructions(look, { voice = false } = {}) {
   ].filter(Boolean).join(" ");
 }
 
-/** The interview for a book that is still a draft with a quick look, or null. */
-async function interviewFor(id) {
-  const job = typeof id === "string" ? await getJob(id) : null;
+/** The interview for the caller's book that is still a draft with a quick look, or null. */
+async function interviewFor(id, principal) {
+  const job = await getJob(id, principal);
   return job?.status === "draft" && job.look ? job : null;
 }
 
@@ -152,6 +152,8 @@ app.post("/frame", frameToken, express.raw({ type: "image/jpeg", limit: "5mb" })
 });
 
 app.use(express.static(fileURLToPath(new URL("../web/", import.meta.url))));
+// The Library holds only what was shared to it, so anyone may look; posting needs a principal (see library.js).
+app.use("/library", library);
 app.use(requirePrincipal);
 
 /** The live session's instructions: the server is their only composer, at the start and on a mid-call update. */
@@ -192,6 +194,11 @@ function rejectedModel({ status, body }) {
   );
 }
 
+/** OpenAI refused a guest's own key: the page asks for it again. */
+function keyRejected(res) {
+  res.status(401).json({ error: "OpenAI didn't accept your key. Sign in again with a working key.", code: "key_rejected" });
+}
+
 app.post("/session", express.json(), async (req, res) => {
   res.set("Cache-Control", "no-store");
   const { env } = req.principal;
@@ -215,6 +222,7 @@ app.post("/session", express.json(), async (req, res) => {
       return res.json({ value: result.body.value, model, expiresIn });
     }
     console.error("Realtime client secret request failed.", result.status, result.body.error?.code);
+    if (result.status === 401 && req.principal.kind === "guest") return keyRejected(res);
   } catch (error) {
     console.error("Realtime client secret request failed.", error.name);
   }
@@ -274,14 +282,14 @@ async function requestText(model, apiKey, instructions, input, tools, toolChoice
   return { ok: response.ok, status: response.status, body: await response.json() };
 }
 
-async function runChatTool(name, args, { interview, confirmed, env }) {
+async function runChatTool(name, args, { interview, confirmed, principal }) {
   if (!args) return { error: "The arguments were not valid JSON." };
   if (name === weatherTool.name) return getWeather(args.area);
   if (name === ASK_TOOL.name) return { error: "Ask one short question, with two to four short options." };
   if (name !== CREATE_BOOK_TOOL.name || !interview) return { error: "Unknown tool" };
   if (!confirmed) return { error: "First show the \"Here's what I'll make\" summary with ask_question and confirm: true, and wait for the user to say yes." };
   try {
-    await makeBook(interview.id, args, { env });
+    await makeBook(interview.id, args, principal);
   } catch (error) {
     if (error.status >= 400 && error.status < 500) return { error: error.message };
     throw error;
@@ -291,7 +299,7 @@ async function runChatTool(name, args, { interview, confirmed, env }) {
 }
 
 app.get("/api/chat/interview/:id", async (req, res) => {
-  const interview = await interviewFor(req.params.id);
+  const interview = await interviewFor(req.params.id, req.principal);
   if (!interview) return res.status(404).json({ error: "No book interview for this id." });
   res.set("Cache-Control", "no-store").json({ instructions: interviewInstructions(interview.look, { voice: true }) });
 });
@@ -318,7 +326,7 @@ app.post("/api/chat", express.json({ limit: "2mb" }), async (req, res) => {
   if (!apiKey) return res.status(503).json({ error: "OPENAI_API_KEY not set" });
 
   const options = realtimeOptions({ language });
-  const interview = await interviewFor(book?.id);
+  const interview = await interviewFor(book?.id, req.principal);
   const instructions = INSTRUCTIONS + options.languageInstruction + CHAT_INSTRUCTIONS + (interview ? interviewInstructions(interview.look) : "");
   const input = turns.map(({ role, text }) => ({ role, content: text }));
   if (image) {
@@ -358,7 +366,8 @@ app.post("/api/chat", express.json({ limit: "2mb" }), async (req, res) => {
         if (call.name === memoryTool.name && image && args) {
           const memory = { label: clean(args.label, 120), caption: clean(args.caption, 400), time: new Date().toISOString() };
           signal.throwIfAborted();
-          await queueMemory({ ...memory, image, conversation: turns });
+          // A guest's memories stay in their tab; only the owner's go to the trip folder.
+          if (req.principal.kind === "owner") await queueMemory({ ...memory, image, conversation: turns });
           return res.json({ text: `Saved “${memory.label}” to your scrapbook.`, sources: [], memory });
         }
         if (interview && !made && call.name === ASK_TOOL.name) {
@@ -369,7 +378,7 @@ app.post("/api/chat", express.json({ limit: "2mb" }), async (req, res) => {
         try {
           output = made && call.name !== weatherTool.name
             ? { error: "The book is already being made. Tell the user in one short sentence." }
-            : await runChatTool(call.name, args, { interview, confirmed: turns.at(-2)?.confirm === true, env });
+            : await runChatTool(call.name, args, { interview, confirmed: turns.at(-2)?.confirm === true, principal: req.principal });
         } catch {
           output = { error: call.name === weatherTool.name ? "Weather forecast unavailable" : "Tool failed" };
         }
@@ -381,6 +390,7 @@ app.post("/api/chat", express.json({ limit: "2mb" }), async (req, res) => {
     if (made) return res.json({ text: text || "Making your book now.", sources, book: made });
     if (result.ok && result.body.status === "completed" && text) return res.json({ text, sources, ...mode });
     console.error("OpenAI chat request failed.", result.status, result.body.error?.code);
+    if (result.status === 401 && req.principal.kind === "guest") return keyRejected(res);
   } catch (error) {
     if (disconnect.signal.aborted) return;
     if (made) return res.json({ text: "Making your book now.", sources: [], book: made });
@@ -390,20 +400,19 @@ app.post("/api/chat", express.json({ limit: "2mb" }), async (req, res) => {
   return res.status(502).json({ error: "Sidekick could not reply. Try again." });
 });
 
-app.get("/frame.jpg", (_req, res) => {
+app.get("/frame.jpg", ownerOnly, (_req, res) => {
   res.set("Cache-Control", "no-store");
   if (!latestFrame) return res.status(404).json({ error: "No camera frame yet" });
   res.type("image/jpeg").end(latestFrame.bytes);
 });
 
-app.get("/frame/status", (_req, res) => {
+app.get("/frame/status", ownerOnly, (_req, res) => {
   res.set("Cache-Control", "no-store").json({
     hasFrame: latestFrame !== null,
     ageMs: latestFrame ? Date.now() - latestFrame.receivedAt : null,
   });
 });
 
-app.use("/library", library);
 app.use("/api/lookup", lookupRouter);
 app.use("/api/books", booksRouter);
 app.use("/api/create", express.json({ limit: CREATE_JSON_LIMIT }), createRouter);
@@ -467,7 +476,7 @@ function queueMemory(body) {
   return job;
 }
 
-app.post("/memories", express.json({ limit: "8mb" }), async (req, res, next) => {
+app.post("/memories", ownerOnly, express.json({ limit: "8mb" }), async (req, res, next) => {
   try {
     res.json(await queueMemory(req.body));
   } catch (error) {

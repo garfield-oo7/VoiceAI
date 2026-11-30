@@ -6,6 +6,7 @@ import { UPLOAD_TYPES, assetFiles, ingest } from "./book/ingest.js";
 import { initialSteps, isRunning, start } from "./book/job.js";
 import { isReelRunning, startReel } from "./book/reel.js";
 import { BOOK_ID, bookDir, createBook, getJob, publicStatus, update } from "./book/store.js";
+import { GUEST_LIMITS, spend, track } from "./guests.js";
 
 const UPLOAD_LIMIT = "200mb";
 const MESSAGE_LENGTH = 2000;
@@ -18,8 +19,9 @@ function badRequest(message, status = 400) {
   return Object.assign(new Error(message), { status });
 }
 
+/** The caller's book as req.job. Anyone else's is 404, the same as no book. */
 async function withBook(req, res, next) {
-  const job = await getJob(req.params.id);
+  const job = await getJob(req.params.id, req.principal);
   if (!job) return res.status(404).json({ error: "No such book." });
   req.job = job;
   next();
@@ -46,20 +48,31 @@ function uploadMeta(req) {
   };
 }
 
-router.post("/", async (_req, res) => {
-  const { id } = await createBook();
+router.post("/", async (req, res) => {
+  const { id } = await createBook(req.principal);
   res.status(201).json({ id });
 });
 
 router.get("/:id", withBook, (req, res) => {
-  // A job left "making" by a server restart picks up where it stopped.
-  if (req.job.status === "making" && !isRunning(req.job.id)) start(req.job.id, { env: req.principal.env });
-  if (req.job.reel?.status === "making" && !isReelRunning(req.job.id)) startReel(req.job.id);
+  // The owner's job left "making" by a server restart picks up where it stopped. Guests' books end with the server.
+  if (req.principal.kind === "owner") {
+    if (req.job.status === "making" && !isRunning(req.job.id)) start(req.job.id, { env: req.principal.env });
+    if (req.job.reel?.status === "making" && !isReelRunning(req.job.id)) startReel(req.job.id);
+  }
   res.set("Cache-Control", "no-store").json(publicStatus(req.job));
 });
 
+/** Read the upload headers, and charge a guest for the upload before its bytes are read. */
 function readUploadMeta(req, _res, next) {
   req.meta = uploadMeta(req);
+  if (req.principal.kind === "guest") {
+    const size = Number(req.get("Content-Length"));
+    if (!Number.isSafeInteger(size)) throw badRequest("Send the upload's size.", 411);
+    if (size > GUEST_LIMITS.fileBytes) throw badRequest(`A guest upload can be at most ${GUEST_LIMITS.fileBytes / 1024 / 1024} MB.`, 413);
+    // A video's soundtrack goes to Scribe, on the owner's ElevenLabs key.
+    if (UPLOAD_TYPES[req.meta.mime].type === "video") spend(req.principal, "videos");
+    spend(req.principal, "uploadBytes", size);
+  }
   next();
 }
 
@@ -136,26 +149,30 @@ router.delete("/:id/assets/:assetId", withBook, async (req, res) => {
   res.json({ removed: removed.id, assets: req.job.assets.length, look: Boolean(req.job.look) });
 });
 
-/** Start (or resume) making a book from a confirmed brief, spending `ctx.env`. Idempotent. Throws a 4xx error for bad input. */
-export async function makeBook(id, value, ctx) {
-  const brief = parseBrief(value);
-  const job = await getJob(id);
+/**
+ * Start (or resume) making `principal`'s book from a confirmed brief, on their keys. Idempotent. Throws a 4xx error for
+ * bad input or a guest over their budget, who is charged a book when a draft starts.
+ */
+export async function makeBook(id, value, principal) {
+  const job = await getJob(id, principal);
   if (!job) throw badRequest("No such book.", 404);
+  const brief = parseBrief(value);
   if (job.status === "ready" && !job.steps.some((item) => item.state === "failed")) return "ready";
   if (job.status === "making" && isRunning(job.id)) return "making";
   if (!job.assets.length && !brief.story) throw badRequest("Upload a photo, video or story first.");
   const fresh = job.status === "draft" || JSON.stringify(job.brief) !== JSON.stringify(brief);
+  if (job.status === "draft") spend(principal, "books");
   await update(job.id, (saved) => {
     if (fresh) Object.assign(saved, { brief, research: null, book: null, steps: initialSteps(brief) });
     for (const item of saved.steps) if (item.state === "failed") item.state = "pending";
     Object.assign(saved, { status: "making", error: null, reel: null });
   });
-  start(job.id, ctx);
+  void track(principal, (signal) => start(job.id, { env: principal.env, signal }));
   return "making";
 }
 
 router.post("/:id/make", express.json({ limit: "64kb" }), async (req, res) => {
-  const status = await makeBook(req.params.id, req.body?.brief, { env: req.principal.env });
+  const status = await makeBook(req.params.id, req.body?.brief, req.principal);
   res.status(status === "ready" ? 200 : 202).json({ status });
 });
 
@@ -163,13 +180,14 @@ router.post("/:id/make", express.json({ limit: "64kb" }), async (req, res) => {
 router.post("/:id/reel", withBook, (req, res) => {
   const { job } = req;
   if (job.status !== "ready" || !job.book?.pages?.length) throw badRequest("The book has to be finished first.", 409);
-  if (job.reel?.status !== "ready" && !isReelRunning(job.id)) startReel(job.id);
+  if (job.reel?.status !== "ready" && !isReelRunning(job.id)) void track(req.principal, (signal) => startReel(job.id, signal));
   res.status(job.reel?.status === "ready" ? 200 : 202).json({ status: job.reel?.status === "ready" ? "ready" : "making" });
 });
 
-router.get("/:id/:folder/:file", (req, res, next) => {
+router.get("/:id/:folder/:file", async (req, res, next) => {
   const { id, folder, file } = req.params;
   if (!FOLDERS.has(folder) || !FILE_NAME.test(file) || !BOOK_ID.test(id)) return next();
+  if (!await getJob(id, req.principal)) return res.status(404).json({ error: "Not found." });
   res.sendFile(file, { root: path.join(bookDir(id), folder) }, (error) => {
     if (error && !res.headersSent) res.status(404).json({ error: "Not found." });
   });

@@ -94,7 +94,7 @@ export async function lookup(query, context, { env, signal, mode = "research" })
       max_tool_calls: maxToolCalls,
       max_output_tokens: 2000,
     }),
-    signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]),
+    signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...[signal, env.signal].filter(Boolean)]),
   });
   const body = await response.json();
   const { text, sources } = readOutput(body.output);

@@ -5,35 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#171918">
   <title>Sidekick · sees what you see</title>
-  <script>
-    (() => {
-      const key = "sidekick.theme";
-      const themes = ["system", "light", "dark"];
-      const system = matchMedia("(prefers-color-scheme: dark)");
-      const override = new URLSearchParams(location.search).get("theme");
-      let saved;
-      try { saved = localStorage.getItem(key); } catch {}
-      let preference = [override, saved].find((theme) => themes.includes(theme)) || "system";
-
-      function applyTheme() {
-        const theme = preference === "system" ? (system.matches ? "dark" : "light") : preference;
-        document.documentElement.dataset.theme = theme;
-        document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#171918" : "#ffffff";
-      }
-
-      applyTheme();
-      system.addEventListener("change", applyTheme);
-      document.addEventListener("DOMContentLoaded", () => {
-        const control = document.querySelector(".theme");
-        control.querySelector('input[value="' + preference + '"]').checked = true;
-        control.addEventListener("change", (event) => {
-          preference = event.target.value;
-          try { localStorage.setItem(key, preference); } catch {}
-          applyTheme();
-        });
-      });
-    })();
-  </script>
+  <script src="theme.js"></script>
   <link rel="stylesheet" href="style.css">
   <script type="module" src="app.js"></script>
 </head>

@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { FFMPEG, probe, run } from "./ingest.js";
-import { bookDir, getJob, mediaUrl, update } from "./store.js";
+import { bookDir, loadJob, mediaUrl, update } from "./store.js";
 
 const WIDTH = 1080;
 const HEIGHT = 1920;
@@ -156,9 +156,9 @@ async function mux(dir, scenes, music, out) {
   ], 600_000);
 }
 
-async function render(id, token) {
-  const job = await getJob(id);
-  const current = () => job.reel?.token === token;
+async function render(id, token, signal) {
+  const job = await loadJob(id);
+  const current = () => job.reel?.token === token && !signal?.aborted;
   const dir = path.join(bookDir(id), `${TEMP_PREFIX}${token}`);
   // A render cut short by a restart leaves its folder behind; nothing else uses these.
   for (const name of await readdir(bookDir(id))) {
@@ -187,14 +187,16 @@ async function render(id, token) {
   }
 }
 
-/** Start (or, after a restart, start over) rendering a ready book's narrated reel to media/reel.mp4. A second call while it runs is a no-op. */
-export function startReel(id) {
-  if (running.has(id)) return;
+/**
+ * Start (or, after a restart, start over) rendering a ready book's narrated reel to media/reel.mp4. A second call while
+ * it runs is a no-op. Returns the render, which never rejects; `signal` stops it between scenes.
+ */
+export function startReel(id, signal) {
+  if (running.has(id)) return running.get(id);
   const token = randomUUID();
   const started = Date.now();
-  running.set(id, token);
-  update(id, (job) => { job.reel = { status: "making", url: null, error: null, progress: null, token }; })
-    .then(() => render(id, token))
+  const task = update(id, (job) => { job.reel = { status: "making", url: null, error: null, progress: null, token }; })
+    .then(() => render(id, token, signal))
     .then(() => console.log(`Book ${id} reel made in ${((Date.now() - started) / 1000).toFixed(1)} s.`))
     .catch(async (error) => {
       console.error(`Book ${id} reel failed.`, error.message);
@@ -203,6 +205,8 @@ export function startReel(id) {
       }).catch(() => {});
     })
     .finally(() => running.delete(id));
+  running.set(id, task);
+  return task;
 }
 
 export const isReelRunning = (id) => running.has(id);

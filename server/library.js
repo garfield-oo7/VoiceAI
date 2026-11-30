@@ -2,16 +2,26 @@ import express from "express";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { requirePrincipal } from "./auth.js";
+import { guestDir } from "./book/store.js";
 import {
   LIBRARY_BODY_LIMIT, LIBRARY_ID, LIBRARY_PAGE_SIZE, libraryPage, parseLibraryCursor, parseLibraryUpload,
 } from "../site/lib/library.mjs";
 
-const directory = fileURLToPath(new URL("../data/library/", import.meta.url));
-const index = join(directory, "index.json");
+/**
+ * The shared Library: what the owner shared, open to anyone. A guest's shares go to their own folder instead, seen
+ * only by that guest (with the shared ones) and wiped with their session.
+ */
+const PUBLIC = fileURLToPath(new URL("../data/library/", import.meta.url));
 const library = express.Router();
 let pendingWrite = Promise.resolve();
 
-async function readIndex() {
+const directoryOf = (principal) => (principal.kind === "guest" ? join(guestDir(principal.id), "library") : PUBLIC);
+/** The folders `principal` may read, their own first. */
+const readable = (principal) => (principal?.kind === "guest" ? [directoryOf(principal), PUBLIC] : [PUBLIC]);
+
+async function readIndex(directory) {
+  const index = join(directory, "index.json");
   try {
     return JSON.parse(await readFile(index, "utf8"));
   } catch (error) {
@@ -20,9 +30,10 @@ async function readIndex() {
   }
 }
 
-async function storeImage(record, bytes) {
+async function storeImage(directory, record, bytes) {
   await mkdir(directory, { recursive: true });
-  const records = await readIndex();
+  const index = join(directory, "index.json");
+  const records = await readIndex(directory);
   const jpeg = join(directory, record.id + ".jpg");
   const stagedIndex = index + ".tmp";
   await writeFile(jpeg, bytes);
@@ -37,11 +48,12 @@ async function storeImage(record, bytes) {
   }
 }
 
-library.post("/", express.json({ limit: LIBRARY_BODY_LIMIT }), async (req, res) => {
+library.post("/", requirePrincipal, express.json({ limit: LIBRARY_BODY_LIMIT }), async (req, res) => {
   if (!req.is("application/json")) return res.status(415).json({ error: "Content-Type must be application/json." });
   const upload = parseLibraryUpload(req.body);
   if (!upload.record) return res.status(upload.status).json({ error: upload.error });
-  const write = pendingWrite.then(() => storeImage(upload.record, upload.bytes));
+  const directory = directoryOf(req.principal);
+  const write = pendingWrite.then(() => storeImage(directory, upload.record, upload.bytes));
   pendingWrite = write.catch(() => {});
   await write;
   res.status(201).json({ id: upload.record.id });
@@ -51,7 +63,8 @@ library.get("/", async (req, res) => {
   const token = req.query.cursor;
   const cursor = typeof token === "string" ? parseLibraryCursor(token) : null;
   if (token !== undefined && token !== "" && !cursor) return res.status(400).json({ error: "Invalid library cursor." });
-  const records = await readIndex();
+  const records = (await Promise.all(readable(req.principal).map(readIndex))).flat()
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
   const after = cursor ? records.filter(({ createdAt, id }) =>
     createdAt < cursor.createdAt || (createdAt === cursor.createdAt && id < cursor.id)) : records;
   res.set("Cache-Control", "no-store").json(libraryPage(after.slice(0, LIBRARY_PAGE_SIZE + 1)));
@@ -59,13 +72,15 @@ library.get("/", async (req, res) => {
 
 library.get("/:id.jpg", async (req, res) => {
   if (!LIBRARY_ID.test(req.params.id)) return res.sendStatus(404);
-  try {
-    const bytes = await readFile(join(directory, req.params.id + ".jpg"));
-    res.set("X-Content-Type-Options", "nosniff").type("image/jpeg").end(bytes);
-  } catch (error) {
-    if (error.code === "ENOENT") return res.sendStatus(404);
-    throw error;
+  for (const directory of readable(req.principal)) {
+    try {
+      const bytes = await readFile(join(directory, req.params.id + ".jpg"));
+      return res.set("X-Content-Type-Options", "nosniff").type("image/jpeg").end(bytes);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
   }
+  res.sendStatus(404);
 });
 
 library.use((error, _req, res, next) => {

@@ -1,6 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import dotenv from "dotenv";
 import express, { Router } from "express";
+import { findGuest, leaving, openGuest, touch, wipe } from "./guests.js";
 
 // The only file that reads process.env (bar PORT and SIDEKICK_TRIP_DIR). Everything that spends a key gets it from the
 // request's principal as `env`, with no default, so a path that forgets to pass one throws instead of spending the
@@ -8,6 +9,20 @@ import express, { Router } from "express";
 dotenv.config({ quiet: true });
 
 const OWNER = Object.freeze({ kind: "owner", id: "owner", env: process.env });
+/**
+ * What a guest runs on besides their own OpenAI key: the owner's ElevenLabs key and the model names, and nothing else
+ * from .env. No designed voices (they fill the account's voice slots), and narration falls to the default narrator.
+ */
+const GUEST_ENV = Object.freeze({
+  ...Object.fromEntries([
+    "ELEVENLABS_API_KEY", "ELEVENLABS_MODEL", "OPENAI_REALTIME_MODEL", "OPENAI_TEXT_MODEL", "OPENAI_DETAILED_MODEL",
+    "OPENAI_MAX_MODEL",
+  ].filter((name) => process.env[name]).map((name) => [name, process.env[name]])),
+  BOOK_DESIGNED_VOICES_MAX: "0",
+});
+const GUEST_COOKIE = "sk_guest";
+const KEY_HEADER = "X-OpenAI-Key";
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 const PASSCODE = process.env.OWNER_PASSCODE?.trim() || "";
 const FRAME_TOKEN = process.env.XIAO_TOKEN?.trim() || "";
 // A restart keeps the owner signed in; changing the passcode signs every device out.
@@ -58,7 +73,11 @@ function cookie(req, name) {
  * board, a same-origin GET) passes; SameSite=Lax already keeps the cookie off cross-site POSTs.
  */
 export function guard(req, res, next) {
-  res.set({ "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "X-Frame-Options": "SAMEORIGIN" });
+  res.set({
+    "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "X-Frame-Options": "SAMEORIGIN",
+    // A guest's tab holds their OpenAI key, so only this site's script files run: no inline or injected script.
+    "Content-Security-Policy": "script-src 'self'; object-src 'none'; base-uri 'self'",
+  });
   const origin = req.get("Origin");
   if (origin === undefined || ["GET", "HEAD", "OPTIONS"].includes(req.method)) return next();
   let host = null;
@@ -69,16 +88,54 @@ export function guard(req, res, next) {
   res.status(403).json({ error: "Requests from another site are refused." });
 }
 
-/** Sets req.principal (the owner, or null) for every request. Never rejects. */
+/** A key travels only over HTTPS (the tunnel says so in X-Forwarded-Proto) or to this machine. */
+const keyAllowed = (req) => req.secure || LOCAL_HOSTS.has(req.hostname);
+
+function guestPrincipal(session, key) {
+  return {
+    kind: "guest", id: session.id, session,
+    env: Object.freeze(key ? { ...GUEST_ENV, OPENAI_API_KEY: key } : GUEST_ENV),
+  };
+}
+
+/**
+ * Sets req.principal for every request: the owner, a guest (whose env holds the OpenAI key from this request's
+ * header, if any), or null. A guest cookie whose session is gone sets req.sessionGone. Never rejects.
+ */
 export function resolvePrincipal(req, _res, next) {
-  req.principal = isOwnerToken(cookie(req, OWNER_COOKIE)) ? OWNER : null;
+  req.principal = null;
+  if (isOwnerToken(cookie(req, OWNER_COOKIE))) {
+    req.principal = OWNER;
+    return next();
+  }
+  const token = cookie(req, GUEST_COOKIE);
+  const session = findGuest(token);
+  if (session) {
+    touch(session);
+    const key = keyAllowed(req) ? req.get(KEY_HEADER)?.trim() : "";
+    req.principal = guestPrincipal(session, key);
+  } else if (token) {
+    req.sessionGone = true;
+  }
   next();
+}
+
+function signedOut(req, res) {
+  res.set("Cache-Control", "no-store").status(401).json(req.sessionGone
+    ? { error: "Your guest session ended. Sign in again to carry on.", code: "session_gone" }
+    : { error: "Sign in to use Sidekick.", code: "signed_out" });
 }
 
 /** Every route after this one needs a principal: a route added later is protected by default. */
 export function requirePrincipal(req, res, next) {
   if (req.principal) return next();
-  res.set("Cache-Control", "no-store").status(401).json({ error: "Sign in to use Sidekick.", code: "signed_out" });
+  signedOut(req, res);
+}
+
+/** The owner's own things (the XIAO camera, the trip folder): never a guest's. */
+export function ownerOnly(req, res, next) {
+  if (req.principal?.kind === "owner") return next();
+  res.status(403).json({ error: "Only the owner can use this." });
 }
 
 /** POST /frame from the XIAO board, which cannot hold a cookie: it sends X-Frame-Token instead. */
@@ -91,6 +148,64 @@ export const authRouter = Router();
 
 authRouter.get("/me", (req, res) => {
   res.set("Cache-Control", "no-store").json({ kind: req.principal?.kind ?? null });
+});
+
+/** Proves a key with one free call: true, false when OpenAI refuses it, or throws when OpenAI can't be reached. */
+async function keyWorks(key) {
+  const response = await fetch("https://api.openai.com/v1/models", {
+    headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10_000),
+  });
+  await response.body?.cancel();
+  if (response.status === 401 || response.status === 403) return false;
+  if (!response.ok) throw new Error(`OpenAI returned HTTP ${response.status}`);
+  return true;
+}
+
+/** Start a guest session on the caller's own OpenAI key, or carry on the one this tab's cookie already names. */
+authRouter.post("/guest", express.json({ limit: "1kb" }), async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (!keyAllowed(req)) return res.status(400).json({ error: "Open Sidekick over https to use your own key." });
+  const key = req.body?.key;
+  if (typeof key !== "string" || !/^\S{20,300}$/.test(key.trim())) {
+    return res.status(400).json({ error: "Paste an OpenAI API key. It starts with sk-.", code: "key_rejected" });
+  }
+  try {
+    if (!await keyWorks(key.trim())) {
+      return res.status(401).json({ error: "OpenAI didn't accept that key. Check it and try again.", code: "key_rejected" });
+    }
+  } catch (error) {
+    console.error("Guest key check failed.", error.name);
+    return res.status(502).json({ error: "Couldn't reach OpenAI to check the key. Try again." });
+  }
+  if (req.principal?.kind === "guest") return res.json({ kind: "guest" });
+  let session;
+  try {
+    session = openGuest(key.trim());
+  } catch (error) {
+    return res.status(error.status ?? 500).json({ error: error.message });
+  }
+  // A session cookie: the browser drops it when it closes, and the server wipes the session when the tab leaves.
+  res.cookie(GUEST_COOKIE, session.token, { httpOnly: true, sameSite: "lax", secure: req.secure, path: "/" });
+  res.json({ kind: "guest" });
+});
+
+/** Any request keeps a guest session alive; open pages also send this every 15 s. */
+authRouter.post("/heartbeat", (req, res) => {
+  if (!req.principal) return signedOut(req, res);
+  res.set("Cache-Control", "no-store").status(204).end();
+});
+
+/** The page's pagehide beacon (cookie only): the session is wiped after a grace period unless a request comes first. */
+authRouter.post("/leave", (req, res) => {
+  if (req.principal?.kind === "guest") leaving(req.principal.session);
+  res.status(204).end();
+});
+
+/** Sign out this device. A guest's session and everything it made are wiped now. */
+authRouter.post("/signout", async (req, res) => {
+  if (req.principal?.kind === "guest") await wipe(req.principal.session, "signed out");
+  res.clearCookie(OWNER_COOKIE, { path: "/" }).clearCookie(GUEST_COOKIE, { path: "/" });
+  res.set("Cache-Control", "no-store").status(204).end();
 });
 
 authRouter.post("/owner", express.json({ limit: "1kb" }), (req, res) => {
