@@ -1,8 +1,11 @@
+import { requireSignIn } from "../auth.js";
 import { GENRES, IMAGE_STYLES, PALETTES, isHexColour } from "./style-options.js";
 import { dominantColours, sampleColours } from "./palette.js";
 import { makeCollage } from "./makers/collage.js";
 import { renderBook } from "./makers/storybook.js";
 import { makeVideo } from "./makers/video.js";
+
+await requireSignIn();
 
 const MAX_FILES = 20;
 const STYLE_KEY = "sidekick.create.style";

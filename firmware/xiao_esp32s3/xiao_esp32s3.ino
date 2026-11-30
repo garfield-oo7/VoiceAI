@@ -59,6 +59,7 @@ void postFrame(const camera_fb_t &frame) {
   http.setTimeout(kHttpTimeoutMs);
   http.setReuse(false);
   http.addHeader("Content-Type", "image/jpeg");
+  http.addHeader("X-Frame-Token", FRAME_TOKEN);
 
   const int status = http.POST(frame.buf, frame.len);
   http.end();

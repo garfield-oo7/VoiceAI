@@ -57,7 +57,7 @@ The sidebar holds **New conversation**, **Library**, **Create**, **History**, **
 
 History opens a past conversation in the main window while a live call can keep going. Links use `#chat/<id>` and the browser Back button works.
 
-Library is a shared catalogue of images from the chat, one frame per question plus saved memories, grouped by day, with a full-screen viewer and download. Anyone with the link can open it. The composer says so.
+Library is a shared catalogue of images from the chat, one frame per question plus saved memories, grouped by day, with a full-screen viewer and download. Only the signed-in owner can open it.
 
 ## Create
 
@@ -77,17 +77,20 @@ Node.js 20 or later.
 
 ```sh
 npm install
-cp .env.example .env   # set OPENAI_API_KEY
+cp .env.example .env   # set OPENAI_API_KEY and OWNER_PASSCODE
 npm start
 ```
 
-Open `http://localhost:3000`. Tap the orb and allow the microphone. Allow the camera only when you want Sidekick to see.
+Open `http://localhost:3000` and sign in with `OWNER_PASSCODE`. Each device signs in once and stays signed in for 30 days. Every route except the sign-in, the page files and the camera's `POST /frame` needs that sign-in. Tap the orb and allow the microphone. Allow the camera only when you want Sidekick to see.
 
 A phone browser needs HTTPS for the microphone and camera. Run `npx localtunnel --port 3000` or `cloudflared tunnel --url http://localhost:3000` and open that address.
 
 | Variable | Required | Default |
 | --- | --- | --- |
 | `OPENAI_API_KEY` | yes | |
+| `OWNER_PASSCODE` | yes, to sign in | |
+| `XIAO_TOKEN` | for the XIAO camera | |
+| `SESSION_SECRET` | no | derived from `OWNER_PASSCODE` |
 | `ELEVENLABS_API_KEY` | for Create narration | |
 | `ELEVENLABS_VOICE_ID` | no | Darian |
 | `OPENAI_REALTIME_MODEL` | no | `gpt-realtime-2.1` |

@@ -2,7 +2,7 @@ import express from "express";
 import { mkdir, readFile, rename, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolvePrincipal } from "./auth.js";
+import { authRouter, frameToken, guard, requirePrincipal, resolvePrincipal } from "./auth.js";
 import library from "./library.js";
 import createRouter from "./create.js";
 import lookupRouter, { WEB_SEARCH_TOOL, readOutput } from "./lookup.js";
@@ -135,7 +135,24 @@ const app = express();
 const port = Number(process.env.PORT || 3000);
 let latestFrame = null;
 
+// Public routes first, then requirePrincipal in front of every other route.
+app.set("trust proxy", "loopback");
+app.use(guard);
 app.use(resolvePrincipal);
+app.use("/api/auth", authRouter);
+app.post("/frame", frameToken, express.raw({ type: "image/jpeg", limit: "5mb" }), (req, res) => {
+  if (!req.is("image/jpeg")) {
+    return res.status(415).json({ error: "Content-Type must be image/jpeg" });
+  }
+  if (!Buffer.isBuffer(req.body) || !req.body.length) {
+    return res.status(400).json({ error: "JPEG body required" });
+  }
+  latestFrame = { bytes: req.body, receivedAt: Date.now() };
+  res.json({ ok: true, bytes: latestFrame.bytes.length });
+});
+
+app.use(express.static(fileURLToPath(new URL("../web/", import.meta.url))));
+app.use(requirePrincipal);
 
 /** The live session's instructions: the server is their only composer, at the start and on a mid-call update. */
 function voiceInstructions(options) {
@@ -373,17 +390,6 @@ app.post("/api/chat", express.json({ limit: "2mb" }), async (req, res) => {
   return res.status(502).json({ error: "Sidekick could not reply. Try again." });
 });
 
-app.post("/frame", express.raw({ type: "image/jpeg", limit: "5mb" }), (req, res) => {
-  if (!req.is("image/jpeg")) {
-    return res.status(415).json({ error: "Content-Type must be image/jpeg" });
-  }
-  if (!Buffer.isBuffer(req.body) || !req.body.length) {
-    return res.status(400).json({ error: "JPEG body required" });
-  }
-  latestFrame = { bytes: req.body, receivedAt: Date.now() };
-  res.json({ ok: true, bytes: latestFrame.bytes.length });
-});
-
 app.get("/frame.jpg", (_req, res) => {
   res.set("Cache-Control", "no-store");
   if (!latestFrame) return res.status(404).json({ error: "No camera frame yet" });
@@ -468,8 +474,6 @@ app.post("/memories", express.json({ limit: "8mb" }), async (req, res, next) => 
     next(error);
   }
 });
-
-app.use(express.static(fileURLToPath(new URL("../web/", import.meta.url))));
 
 app.use((error, req, res, next) => {
   if (res.headersSent) return next(error);

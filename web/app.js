@@ -1,3 +1,4 @@
+import { gate } from "./auth.js";
 import { setupLibrary } from "./library.js";
 import { BRAND, demo } from "./shared.js";
 import { releaseCamera, showCameraMessage, startCamera, updateCamera, cameraRequested } from "./camera.js";
@@ -27,6 +28,9 @@ const cameraInputs = document.querySelectorAll('input[name="camera"]');
 const transcript = document.querySelector("#transcript");
 const pastChat = document.querySelector("#past-chat");
 const newChat = document.querySelector("#new-chat");
+
+// Nothing below reaches the server (a warm voice session included) until this device is signed in.
+await gate();
 
 connectStore({ renderHistory, renderMemories });
 connectUi({

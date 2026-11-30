@@ -1,4 +1,7 @@
+import { requireSignIn } from "../auth.js";
 import { renderBook } from "../create/makers/storybook.js";
+
+await requireSignIn();
 
 const POLL_MS = 2000;
 const STAGES = {

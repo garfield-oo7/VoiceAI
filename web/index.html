@@ -38,7 +38,17 @@
   <script type="module" src="app.js"></script>
 </head>
 <body>
-  <div class="shell">
+  <main class="gate" id="gate" hidden>
+    <form class="gate-card" id="gate-owner">
+      <h1 class="wordmark">Sidekick</h1>
+      <p>Sign in on this device to use Sidekick.</p>
+      <label for="gate-passcode">Passcode</label>
+      <input id="gate-passcode" name="passcode" type="password" autocomplete="current-password" required>
+      <button type="submit">Sign in</button>
+      <p class="gate-error" id="gate-error" role="alert"></p>
+    </form>
+  </main>
+  <div class="shell" hidden>
     <button class="backdrop" id="backdrop" type="button" aria-label="Close sidebar" hidden></button>
     <aside class="sidebar" id="sidebar" aria-label="Sidekick sidebar" hidden>
       <div class="sidebar-header">

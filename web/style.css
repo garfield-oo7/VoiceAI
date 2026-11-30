@@ -58,6 +58,16 @@
 body { margin: 0; background: var(--bg); color: var(--ink); }
 button, input, select, textarea { font: inherit; }
 button { color: inherit; cursor: pointer; }
+
+.gate { display: grid; min-height: 100dvh; place-items: center; padding: 1rem; }
+.gate-card { display: grid; width: min(100%, 22rem); gap: .6rem; padding: 1.5rem; border: 1px solid var(--line); border-radius: 1rem; background: var(--surface); }
+.gate-card .wordmark { margin: 0; }
+.gate-card p { margin: 0; color: var(--muted); }
+.gate-card label { margin-top: .4rem; font-weight: 650; }
+.gate-card input { min-height: 44px; padding: .5rem .75rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--bg); color: var(--ink); }
+.gate-card button { min-height: 44px; border: 0; border-radius: .7rem; background: var(--mint); color: var(--send-ink); font-weight: 650; }
+.gate-card button:disabled { opacity: .6; cursor: default; }
+.gate-card .gate-error { min-height: 1.5em; color: var(--coral); }
 button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
 h1, h2, h3, p { margin: 0; }
 

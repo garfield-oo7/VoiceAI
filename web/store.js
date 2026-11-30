@@ -12,8 +12,10 @@ const PHOTO_STORE = "photos";
 
 /** Renderers app.js registers at boot, so the store never imports the UI. */
 const hooks = {};
+/** Called once the page may reach the server: loading photos also syncs old-format memories to the trip folder. */
 export function connectStore({ renderHistory, renderMemories }) {
   Object.assign(hooks, { renderHistory, renderMemories });
+  photosReady = loadPhotos();
 }
 
 export let sessions = loadHistory();
@@ -29,7 +31,7 @@ export let memories = loadMemories();
  */
 let photoDb = false;
 let photoDbOpen = null;
-const photosReady = loadPhotos();
+let photosReady = null;
 
 function readActive() {
   try {
