@@ -76,8 +76,8 @@ export function readOutput(output = []) {
 }
 
 /** Answer a question from the live web: { answer, sources: [{ title, url }] }. The route serves the voice call. */
-export async function lookup(query, context, { signal, mode = "research" } = {}) {
-  const apiKey = process.env.OPENAI_API_KEY?.trim();
+export async function lookup(query, context, { env, signal, mode = "research" }) {
+  const apiKey = env.OPENAI_API_KEY?.trim();
   if (!apiKey) throw Object.assign(new Error("OPENAI_API_KEY not set"), { status: 503 });
   const { instructions, maxToolCalls, timeoutMs } = MODES[mode];
   const today = new Date().toISOString().slice(0, 10);
@@ -120,7 +120,7 @@ router.post("/", express.json({ limit: "16kb" }), async (req, res) => {
     if (!res.writableEnded) disconnect.abort();
   });
   try {
-    res.json(await lookup(query.trim(), context?.trim() || "", { signal: disconnect.signal, mode: "voice" }));
+    res.json(await lookup(query.trim(), context?.trim() || "", { env: req.principal.env, signal: disconnect.signal, mode: "voice" }));
   } catch (error) {
     if (disconnect.signal.aborted) return;
     console.error("Lookup failed.", error.name, error.message);

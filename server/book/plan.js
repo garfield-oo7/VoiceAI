@@ -217,7 +217,7 @@ function researchText(research) {
 }
 
 /** Plan the book for a job with a brief: returns the contract's Book, after one corrective retry if the first plan is invalid. */
-export async function planBook(job, dir) {
+export async function planBook(job, dir, env) {
   const { parts, imageIds } = await assetParts(job.assets, dir, { storyChars: 60_000 });
   const schema = planSchema(imageIds, (job.research?.sources ?? []).map(({ id }) => id));
   const content = [
@@ -233,7 +233,7 @@ export async function planBook(job, dir) {
     const { value } = await structured({
       model: PLAN_MODEL, effort: "medium", name: "book_plan", schema, instructions,
       maxTokens: 24_000, timeout: 300_000, content,
-    });
+    }, env);
     const plan = normalize(value, job.brief, job.research?.sources ?? []);
     errors = validatePlan(plan);
     const gaps = attempt === 1 ? planGaps(plan, job, imageIds) : [];

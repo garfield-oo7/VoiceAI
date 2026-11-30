@@ -50,7 +50,7 @@ const LOOK_INSTRUCTIONS = [
 ].join(" ");
 
 /** Quick look at a draft book's uploads: { summary, draft, unknowns, questions }. */
-export async function look(job, dir, message) {
+export async function look(job, dir, message, env) {
   const { parts } = await assetParts(job.assets, dir, { storyChars: 20_000 });
   const { value } = await structured({
     model: LOOK_MODEL, effort: "low", name: "book_look", schema: LOOK_SCHEMA,
@@ -59,7 +59,7 @@ export async function look(job, dir, message) {
       { type: "input_text", text: message ? `The user said: ${message}` : "The user has not said anything yet." },
       ...parts,
     ],
-  });
+  }, env);
   const count = Math.min(value.unknowns.length, value.questions.length);
   return { ...value, unknowns: value.unknowns.slice(0, count), questions: value.questions.slice(0, count) };
 }

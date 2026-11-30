@@ -40,12 +40,12 @@ function mediaSteps(book) {
   ];
 }
 
-async function research(job) {
+async function research(job, env) {
   const topic = job.brief.research;
   const where = [job.brief.place, job.brief.dates].filter(Boolean).join(", ");
   const context = `For a ${job.brief.audience === "child" ? "children's " : ""}${job.brief.kind}${where ? ` about ${where}` : ""}. Cite at least two different websites, such as a historical society, an encyclopedia or a newspaper, not only the place's own site.`;
   const queries = [`${topic}: history and key dates`, `${topic}: notable facts and things to see`];
-  const settled = await Promise.allSettled(queries.map((query) => lookup(query, context)));
+  const settled = await Promise.allSettled(queries.map((query) => lookup(query, context, { env })));
   const found = settled.filter(({ status }) => status === "fulfilled").map(({ value }) => value);
   if (!found.length) throw settled[0].reason;
   const sources = [];
@@ -116,17 +116,17 @@ function sheetPrompt(characters) {
 
 /** What each media step makes, and where its result goes in the book. */
 const MEDIA = {
-  async audio(job, pageId) {
+  async audio(job, pageId, env) {
     const { pages, cast, language } = job.book;
     const i = pages.findIndex((page) => page.id === pageId);
     const { audio, alignment, speakers } = await narratePage({
       page: pages[i], cast, language, previousText: pages[i - 1]?.text, nextText: pages[i + 1]?.text,
-    }, process.env);
+    }, env);
     const url = await saveMedia(job.id, `${pageId}-audio.mp3`, audio);
     await update(job.id, () => { pages[i].audio = { url, alignment, speakers }; });
   },
   /** One drawing of every main character, the first reference for every page. A sheet already on disk is kept. */
-  async sheet(job) {
+  async sheet(job, _target, env) {
     const file = sheetFile(job.id);
     const drawn = await access(file).then(() => true, () => false);
     if (!drawn) {
@@ -135,14 +135,14 @@ const MEDIA = {
       const jpeg = await illustrate({
         prompt: sheetPrompt(characters), refImages: await readAssets(job.id, photoIds), imageStyle: job.brief.imageStyle,
         size: ART.size, quality: ART.quality, model: ART.sheet,
-      }, process.env);
+      }, env);
       await writeFile(`${file}.tmp`, jpeg);
       await rename(`${file}.tmp`, file);
     }
     await update(job.id, () => { job.book.characterSheet = { url: mediaUrl(job.id, SHEET_FILE) }; });
   },
   /** A page's picture. Streamed previews show while it draws (illustration.partial), then the final replaces them. */
-  async art(job, pageId) {
+  async art(job, pageId, env) {
     const page = job.book.pages.find((candidate) => candidate.id === pageId);
     const sheet = job.book.characterSheet ? [await readFile(sheetFile(job.id))] : [];
     const started = Date.now();
@@ -166,7 +166,7 @@ const MEDIA = {
         imageStyle: job.brief.imageStyle, size: ART.size, quality: ART.quality,
         model: page.layout === "cover" ? ART.cover : ART.page,
         previews: page.layout === "cover" ? PREVIEWS.cover : PREVIEWS.page, onPreview,
-      }, process.env);
+      }, env);
     } catch (error) {
       // A preview that never got its final stays as the page's picture, no longer marked as still drawing.
       if (page.illustration.partial) await update(job.id, () => { page.illustration.partial = false; });
@@ -176,15 +176,15 @@ const MEDIA = {
     await update(job.id, () => Object.assign(page.illustration, { url, partial: false }));
     console.log(`Book ${job.id} art ${pageId}: ${sheet.length ? "with" : "without"} character sheet, previews at [${previewTimes.join(", ")}] s, final at ${((Date.now() - started) / 1000).toFixed(1)} s.`);
   },
-  async ambience(job, index) {
+  async ambience(job, index, env) {
     const prompt = [...new Set(job.book.pages.map((page) => page.ambience?.prompt).filter(Boolean))][Number(index)];
-    const url = await saveBed(job.id, `ambience-${index}.mp3`, await ambience({ prompt, seconds: AMBIENCE_SECONDS }, process.env));
+    const url = await saveBed(job.id, `ambience-${index}.mp3`, await ambience({ prompt, seconds: AMBIENCE_SECONDS }, env));
     await update(job.id, () => {
       for (const page of job.book.pages) if (page.ambience?.prompt === prompt) page.ambience.url = url;
     });
   },
-  async music(job) {
-    const url = await saveBed(job.id, "music.mp3", await music({ prompt: job.book.music.prompt, seconds: MUSIC_SECONDS }, process.env));
+  async music(job, _target, env) {
+    const url = await saveBed(job.id, "music.mp3", await music({ prompt: job.book.music.prompt, seconds: MUSIC_SECONDS }, env));
     await update(job.id, () => { job.book.music.url = url; });
   },
 };
@@ -204,17 +204,17 @@ async function runStep(job, item, work) {
   }
 }
 
-async function run(id) {
+async function run(id, { env }) {
   const job = await getJob(id);
   const find = (kind) => job.steps.find((item) => item.kind === kind);
   if (find("research")) {
     await runStep(job, find("research"), async () => {
-      const found = await research(job);
+      const found = await research(job, env);
       await update(id, () => { job.research = found; });
     });
   }
   const planned = await runStep(job, find("planning"), async () => {
-    const book = await planBook(job, assetsDir(id));
+    const book = await planBook(job, assetsDir(id), env);
     await rm(sheetFile(id), { force: true }); // A sheet on disk belongs to the previous plan.
     await update(id, () => {
       job.book = book;
@@ -227,7 +227,7 @@ async function run(id) {
   }
   if (job.book.cast.some(({ voiceId }) => !voiceId)) {
     try {
-      const cast = await pickVoices(structuredClone(job.book.cast), { language: job.book.language }, process.env);
+      const cast = await pickVoices(structuredClone(job.book.cast), { language: job.book.language }, env);
       await update(id, () => { job.book.cast = cast; });
     } catch (error) {
       console.error(`Book ${id} could not pick voices; narration falls back to the default voice.`, error.message);
@@ -235,18 +235,19 @@ async function run(id) {
   }
   const elevenLabs = limit(ELEVENLABS_PER_BOOK);
   const art = limit(3);
-  const media = (item) => () => runStep(job, item, () => MEDIA[item.kind](job, item.target));
+  const media = (item) => () => runStep(job, item, () => MEDIA[item.kind](job, item.target, env));
   // Pages wait for the character sheet; if it fails they draw without it.
-  const sheet = find("sheet") ? runStep(job, find("sheet"), () => MEDIA.sheet(job)) : Promise.resolve();
+  const sheet = find("sheet") ? runStep(job, find("sheet"), () => MEDIA.sheet(job, null, env)) : Promise.resolve();
   await Promise.all([sheet, ...job.steps.filter((item) => MEDIA[item.kind] && item.kind !== "sheet" && item.state !== "done").map((item) =>
     (item.kind === "art" ? sheet.then(() => art(media(item))) : elevenLabs(media(item))))]);
   await update(id, () => Object.assign(job, { status: "ready" }));
 }
 
-/** Start or resume a job's background run. A second call while it runs is a no-op. */
-export function start(id) {
+/** Start or resume a job's background run, spending `ctx.env`. A second call while it runs is a no-op. The ctx stays
+ * off the job, which is saved whole to job.json. */
+export function start(id, ctx) {
   if (running.has(id)) return;
-  const task = run(id)
+  const task = run(id, ctx)
     .catch(async (error) => {
       console.error(`Book ${id} failed.`, error);
       await update(id, (job) => Object.assign(job, { status: "failed", error: `The book could not be made: ${error.message}` }))

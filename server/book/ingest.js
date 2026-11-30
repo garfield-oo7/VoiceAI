@@ -92,8 +92,8 @@ export function transcriptLines({ words }) {
   return lines.map(({ start, speaker, words }) => `[${start.toFixed(1)} s${speaker ? `, ${speaker}` : ""}] ${words.join(" ")}`).join("\n");
 }
 
-async function transcribe(wav) {
-  const apiKey = process.env.ELEVENLABS_API_KEY?.trim();
+async function transcribe(wav, env) {
+  const apiKey = env.ELEVENLABS_API_KEY?.trim();
   if (!apiKey) throw new Error("ELEVENLABS_API_KEY not set");
   const form = new FormData();
   form.set("model_id", "scribe_v3");
@@ -150,7 +150,7 @@ async function ingestPhoto(dir, id, original, { ext }) {
   return { file: `${id}.jpg`, frames: [id], takenAt, gps };
 }
 
-async function ingestVideo(dir, id, bytes, { ext }) {
+async function ingestVideo(dir, id, bytes, { ext }, env) {
   const file = `${id}.${ext}`;
   const source = path.join(dir, file);
   await writeFile(source, bytes);
@@ -158,7 +158,7 @@ async function ingestVideo(dir, id, bytes, { ext }) {
   let transcript = null;
   if (hasAudio) {
     try {
-      transcript = await transcribe(await run(FFMPEG, ["-v", "error", "-i", source, "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", "pipe:1"]));
+      transcript = await transcribe(await run(FFMPEG, ["-v", "error", "-i", source, "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", "pipe:1"]), env);
     } catch (error) {
       console.error(`Could not transcribe ${id}.`, error.message);
     }
@@ -197,9 +197,9 @@ export function assetFiles({ file, frames }) {
 }
 
 /** Store one upload under `dir` and return its Asset (plus `file`, `mime` and video timing). The photo's Exif wins over the upload headers, which carry only the file date and an optional place. */
-export async function ingest(dir, id, bytes, { mime, name, takenAt, gps }) {
+export async function ingest(dir, id, bytes, { mime, name, takenAt, gps }, env) {
   const kind = UPLOAD_TYPES[mime];
-  const stored = await INGEST[kind.type](dir, id, bytes, kind);
+  const stored = await INGEST[kind.type](dir, id, bytes, kind, env);
   return {
     id, type: kind.type, name, frames: [], transcript: null, text: null, mime, ...stored,
     takenAt: stored.takenAt ?? takenAt ?? null, dateFrom: stored.takenAt ? "exif" : takenAt ? "file" : null, gps: stored.gps ?? gps ?? null,

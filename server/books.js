@@ -53,7 +53,7 @@ router.post("/", async (_req, res) => {
 
 router.get("/:id", withBook, (req, res) => {
   // A job left "making" by a server restart picks up where it stopped.
-  if (req.job.status === "making" && !isRunning(req.job.id)) start(req.job.id);
+  if (req.job.status === "making" && !isRunning(req.job.id)) start(req.job.id, { env: req.principal.env });
   if (req.job.reel?.status === "making" && !isReelRunning(req.job.id)) startReel(req.job.id);
   res.set("Cache-Control", "no-store").json(publicStatus(req.job));
 });
@@ -69,7 +69,7 @@ router.post("/:id/assets", withBook, draftOnly, readUploadMeta, express.raw({ ty
   const assetId = await update(id, (job) => `a${job.nextAsset++}`);
   let asset;
   try {
-    asset = await ingest(path.join(bookDir(id), "assets"), assetId, req.body, req.meta);
+    asset = await ingest(path.join(bookDir(id), "assets"), assetId, req.body, req.meta, req.principal.env);
   } catch (error) {
     console.error(`Book ${id} could not store ${assetId}.`, error.message);
     throw badRequest("Could not read that file.", 422);
@@ -101,7 +101,7 @@ router.post("/:id/look", withBook, draftOnly, express.json({ limit: "16kb" }), a
     if (!req.job.assets.length) throw badRequest("Upload a photo, video or story first.");
     seen = req.job.assets.map(({ id }) => id);
     try {
-      result = await look(req.job, dir, message?.trim());
+      result = await look(req.job, dir, message?.trim(), req.principal.env);
     } catch (error) {
       if (gone()) continue;
       console.error(`Book ${req.job.id} look failed.`, error.message);
@@ -136,8 +136,8 @@ router.delete("/:id/assets/:assetId", withBook, async (req, res) => {
   res.json({ removed: removed.id, assets: req.job.assets.length, look: Boolean(req.job.look) });
 });
 
-/** Start (or resume) making a book from a confirmed brief. Idempotent. Throws a 4xx error for bad input. */
-export async function makeBook(id, value) {
+/** Start (or resume) making a book from a confirmed brief, spending `ctx.env`. Idempotent. Throws a 4xx error for bad input. */
+export async function makeBook(id, value, ctx) {
   const brief = parseBrief(value);
   const job = await getJob(id);
   if (!job) throw badRequest("No such book.", 404);
@@ -150,12 +150,12 @@ export async function makeBook(id, value) {
     for (const item of saved.steps) if (item.state === "failed") item.state = "pending";
     Object.assign(saved, { status: "making", error: null, reel: null });
   });
-  start(job.id);
+  start(job.id, ctx);
   return "making";
 }
 
 router.post("/:id/make", express.json({ limit: "64kb" }), async (req, res) => {
-  const status = await makeBook(req.params.id, req.body?.brief);
+  const status = await makeBook(req.params.id, req.body?.brief, { env: req.principal.env });
   res.status(status === "ready" ? 200 : 202).json({ status });
 });
 

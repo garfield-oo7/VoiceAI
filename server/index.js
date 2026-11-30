@@ -1,8 +1,8 @@
-import dotenv from "dotenv";
 import express from "express";
 import { mkdir, readFile, rename, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolvePrincipal } from "./auth.js";
 import library from "./library.js";
 import createRouter from "./create.js";
 import lookupRouter, { WEB_SEARCH_TOOL, readOutput } from "./lookup.js";
@@ -12,8 +12,6 @@ import { CONTENT_RULE } from "./book/openai.js";
 import { getJob } from "./book/store.js";
 import { CREATE_JSON_LIMIT } from "../site/lib/create.mjs";
 import { FALLBACK_MODEL, pacingInstructions, realtimeAudio, realtimeOptions } from "../site/lib/realtime-options.mjs";
-
-dotenv.config({ quiet: true });
 
 const CLIENT_SECRETS_URL = "https://api.openai.com/v1/realtime/client_secrets";
 const RESPONSES_URL = "https://api.openai.com/v1/responses";
@@ -137,6 +135,8 @@ const app = express();
 const port = Number(process.env.PORT || 3000);
 let latestFrame = null;
 
+app.use(resolvePrincipal);
+
 /** The live session's instructions: the server is their only composer, at the start and on a mid-call update. */
 function voiceInstructions(options) {
   return INSTRUCTIONS + VOICE_INSTRUCTIONS + pacingInstructions + options.languageInstruction;
@@ -177,12 +177,13 @@ function rejectedModel({ status, body }) {
 
 app.post("/session", express.json(), async (req, res) => {
   res.set("Cache-Control", "no-store");
-  const apiKey = process.env.OPENAI_API_KEY?.trim();
+  const { env } = req.principal;
+  const apiKey = env.OPENAI_API_KEY?.trim();
   if (!apiKey) {
     return res.status(503).json({ error: "OPENAI_API_KEY not set" });
   }
 
-  const options = realtimeOptions(req.body, process.env.OPENAI_REALTIME_MODEL);
+  const options = realtimeOptions(req.body, env.OPENAI_REALTIME_MODEL);
   let { model } = options;
   try {
     let result = await mintClientSecret(model, apiKey, options);
@@ -208,7 +209,7 @@ app.post("/session", express.json(), async (req, res) => {
  * once it has spoken, or its model at all, so neither is sent; those changes reconnect instead.
  */
 app.post("/session/config", express.json(), (req, res) => {
-  const options = realtimeOptions(req.body, process.env.OPENAI_REALTIME_MODEL);
+  const options = realtimeOptions(req.body, req.principal.env.OPENAI_REALTIME_MODEL);
   const audio = realtimeAudio(options);
   delete audio.output.voice;
   res.set("Cache-Control", "no-store");
@@ -256,14 +257,14 @@ async function requestText(model, apiKey, instructions, input, tools, toolChoice
   return { ok: response.ok, status: response.status, body: await response.json() };
 }
 
-async function runChatTool(name, args, { interview, confirmed }) {
+async function runChatTool(name, args, { interview, confirmed, env }) {
   if (!args) return { error: "The arguments were not valid JSON." };
   if (name === weatherTool.name) return getWeather(args.area);
   if (name === ASK_TOOL.name) return { error: "Ask one short question, with two to four short options." };
   if (name !== CREATE_BOOK_TOOL.name || !interview) return { error: "Unknown tool" };
   if (!confirmed) return { error: "First show the \"Here's what I'll make\" summary with ask_question and confirm: true, and wait for the user to say yes." };
   try {
-    await makeBook(interview.id, args);
+    await makeBook(interview.id, args, { env });
   } catch (error) {
     if (error.status >= 400 && error.status < 500) return { error: error.message };
     throw error;
@@ -295,7 +296,8 @@ app.post("/api/chat", express.json({ limit: "2mb" }), async (req, res) => {
       !/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(image))) {
     return res.status(400).json({ error: "The camera attachment must be a JPEG." });
   }
-  const apiKey = process.env.OPENAI_API_KEY?.trim();
+  const { env } = req.principal;
+  const apiKey = env.OPENAI_API_KEY?.trim();
   if (!apiKey) return res.status(503).json({ error: "OPENAI_API_KEY not set" });
 
   const options = realtimeOptions({ language });
@@ -316,7 +318,7 @@ app.post("/api/chat", express.json({ limit: "2mb" }), async (req, res) => {
     if (!res.writableEnded) disconnect.abort();
   });
   const signal = AbortSignal.any([disconnect.signal, AbortSignal.timeout(60_000)]);
-  let model = process.env.OPENAI_TEXT_MODEL?.trim() || TEXT_MODEL;
+  let model = env.OPENAI_TEXT_MODEL?.trim() || TEXT_MODEL;
   try {
     let result;
     for (let round = 0; round < CHAT_ROUNDS; round++) {
@@ -350,7 +352,7 @@ app.post("/api/chat", express.json({ limit: "2mb" }), async (req, res) => {
         try {
           output = made && call.name !== weatherTool.name
             ? { error: "The book is already being made. Tell the user in one short sentence." }
-            : await runChatTool(call.name, args, { interview, confirmed: turns.at(-2)?.confirm === true });
+            : await runChatTool(call.name, args, { interview, confirmed: turns.at(-2)?.confirm === true, env });
         } catch {
           output = { error: call.name === weatherTool.name ? "Weather forecast unavailable" : "Tool failed" };
         }
