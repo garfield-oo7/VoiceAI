@@ -21,9 +21,12 @@ const MIC_PROMPT_MS = 300;
 const CANDIDATE_HOLD_MS = 1_200;
 /** Before its first caption word a candidate waits longer: the first delta came 0.97 to 1.4 s after speech_started. */
 const CANDIDATE_FIRST_WORD_MS = 2_000;
-const FILLER_TRANSCRIPTS = new Set(["uh", "um", "hmm", "hm", "you", "thank you", "thanks"]);
-// One-word answers to the book interview's confirm questions, in each supported language.
-const SHORT_ANSWERS = new Set(["yes", "yeah", "yep", "no", "nope", "ok", "对", "是", "好", "不", "行", "ya", "tak", "ஆம்", "சரி"]);
+/** Hesitations, and what the transcriber makes of a cough or noise ("you", "Thank you"); none of them asks anything. */
+const FILLER_TRANSCRIPTS = new Set([
+  "uh", "um", "umm", "uhm", "hmm", "hm", "mm", "mmm", "mhm", "ah", "oh", "eh", "er", "erm", "huh", "you", "thank you", "thanks",
+]);
+// One-character answers in Chinese, where a lone character is otherwise too likely to be noise.
+const SHORT_ANSWERS = new Set(["对", "是", "好", "不", "行"]);
 /** How the voice interview's summary starts (the interview instructions ask for this phrase). */
 const BOOK_SUMMARY = /here['’]?s what i['’]?ll make/i;
 const VOICE_GREETING = 'Say one short greeting. In English, say "Hi! What would you like to talk about?"';
@@ -73,14 +76,17 @@ function showTurnFrame(call, turn) {
   if (row) addFrameThumb(row, turn.frameOut.image, turn.frameOut.source);
 }
 
-/** In a book interview any real word can be an answer ("Mia", "6", "Dad"), so only fillers are dropped. */
+/**
+ * Whether a caption asks for a reply: anything but a filler, so short words count ("Hi", "Why?", "Bye"). A lone letter
+ * or Chinese character does not, unless it is an answer. In a book interview any real word can be an answer ("Mia",
+ * "6", "Dad"), so only fillers are dropped.
+ */
 export function isSpeechRequest(text, { interview = false } = {}) {
   const words = text?.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
   const said = words.join(" ");
   if (!said || FILLER_TRANSCRIPTS.has(said)) return false;
   if (interview || SHORT_ANSWERS.has(said) || words.length >= 2 || /^\p{N}+$/u.test(said)) return true;
-  const word = [...(words[0] ?? "")];
-  return word.length >= (/\p{Script=Han}/u.test(word[0]) ? 2 : 4);
+  return [...said].length >= 2;
 }
 
 /** Give a live voice call the book interview as a system message, so it asks the questions out loud. */
