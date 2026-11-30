@@ -531,6 +531,12 @@ button.voice-orb[aria-disabled="true"] { cursor: default; }
 .library-more { display: block; margin: 1rem auto; padding: .5rem 1rem; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink); font-size: .83rem; }
 .library-more:disabled { cursor: default; }
 
+.forget-device { width: min(100% - 2rem, 22rem); padding: 1.5rem; border: 1px solid var(--line); border-radius: 1rem; background: var(--surface); color: var(--ink); }
+.forget-device h2 { margin: 0 0 .5rem; font-size: 1.1rem; }
+.forget-device p { margin: 0; color: var(--muted); }
+.forget-actions { display: flex; gap: .6rem; margin-top: 1.2rem; }
+.forget-actions button { flex: 1; min-height: 44px; border: 1px solid var(--line); border-radius: .7rem; background: var(--bg); color: var(--ink); font-weight: 650; }
+.forget-actions #forget-keep { border: 0; background: var(--mint); color: var(--send-ink); }
 .library-viewer { width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; padding: 0; overflow: hidden; border: 0; background: var(--bg); color: var(--ink); }
 .viewer-layout { display: grid; height: 100%; grid-template-rows: auto minmax(0, 1fr) auto; }
 .viewer-header { display: flex; min-width: 0; align-items: center; gap: .65rem; padding: .55rem clamp(.7rem, 3vw, 1.5rem); border-bottom: 1px solid var(--line); }

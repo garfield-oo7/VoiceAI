@@ -243,6 +243,33 @@ export function saveHistory() {
   hooks.renderHistory();
 }
 
+/** Remove the owner's chats and scrapbook from this device: the history, the scrapbook labels and the photo store. */
+export async function forgetDevice() {
+  // From here on this page keeps what is left of it in the tab only, as a guest's would, so a late save puts nothing back.
+  device = false;
+  photoDb = false;
+  try {
+    saved = sessionStorage;
+  } catch {
+    saved = null;
+  }
+  for (const key of [HISTORY_KEY, SCRAPBOOK_KEY]) {
+    try {
+      localStorage.removeItem(key);
+    } catch {}
+  }
+  const db = await photoDbOpen?.catch(() => null);
+  db?.close();
+  await new Promise((resolve) => {
+    try {
+      const request = indexedDB.deleteDatabase(PHOTO_DB);
+      request.onsuccess = request.onerror = request.onblocked = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
 export function removeSession(session) {
   sessions = sessions.filter((item) => item !== session);
   saveHistory();

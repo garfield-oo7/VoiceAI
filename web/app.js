@@ -2,7 +2,7 @@ import { gate, leaving, signOut } from "./auth.js";
 import { setupLibrary } from "./library.js";
 import { BRAND, demo } from "./shared.js";
 import { releaseCamera, showCameraMessage, startCamera, updateCamera, cameraRequested } from "./camera.js";
-import { activeConversation, closeConversation, connectStore } from "./store.js";
+import { activeConversation, closeConversation, connectStore, forgetDevice } from "./store.js";
 import {
   addTranscript, connectUi, renderHistory, renderMemories, renderTranscriptState, selectedSession, setSidebar, showChat,
   showConversation, syncHistoryView,
@@ -37,7 +37,7 @@ if (signedInAs !== "open") {
   const signOutButton = document.querySelector("#sign-out");
   signOutButton.textContent = signedInAs === "guest" ? "End guest session" : "Sign out";
   signOutButton.hidden = false;
-  signOutButton.addEventListener("click", () => void signOut());
+  signOutButton.addEventListener("click", () => void (signedInAs === "owner" ? ownerSignOut() : signOut()));
 }
 if (signedInAs === "guest") {
   // The XIAO camera and the trip folder are the owner's; a guest's Library shares stay in their session.
@@ -143,4 +143,19 @@ if (demo) {
   addTranscript("assistant", "What would you like to show me?");
   addTranscript("user", "How much is the chicken rice?");
   addTranscript("assistant", "It’s $4.50. Want me to read the rest of the menu?");
+}
+
+/**
+ * The owner signing out on a shared browser decides whether their chats and scrapbook stay on this device. Keeping
+ * them is the default; Escape stays signed in.
+ */
+function ownerSignOut() {
+  const dialog = document.querySelector("#forget-device");
+  dialog.returnValue = "";
+  dialog.addEventListener("close", async () => {
+    if (!dialog.returnValue) return;
+    if (dialog.returnValue === "remove") await forgetDevice();
+    await signOut();
+  }, { once: true });
+  dialog.showModal();
 }
