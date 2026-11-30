@@ -126,8 +126,8 @@ async function loadPhotos() {
     memories = memories.filter(({ image }) => typeof image === "string" && image.startsWith(JPEG_PREFIX));
   } catch (error) {
     console.warn("Could not open the scrapbook's photo store; photos stay in local storage.", error);
+    // Entries whose photo is in the unreachable store stay listed (and saved), unshown, for when it opens again.
     photoDb = false;
-    memories = memories.filter(({ image }) => image);
   }
   hooks.renderMemories?.();
 }

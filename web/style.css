@@ -169,7 +169,7 @@ h1, h2, h3, p { margin: 0; }
 .viewfinder {
   position: relative;
   grid-row: span 2;
-  min-height: 7.5rem;
+  min-height: 5.75rem;
   overflow: hidden;
   align-self: stretch;
   border-radius: .6rem;
@@ -187,6 +187,12 @@ h1, h2, h3, p { margin: 0; }
 .shutter-flash { pointer-events: none; opacity: 0; background: #fff; }
 /* Over the picture in either theme, so it carries its own dark scrim. */
 .camera-seeing { position: absolute; bottom: .35rem; left: .35rem; display: flex; max-width: calc(100% - .7rem); align-items: center; gap: .35rem; padding: .18rem .5rem; border-radius: 999px; background: #0d0d0dc4; color: #fff; font-size: .7rem; font-weight: 650; line-height: 1.3; pointer-events: none; }
+/* A preview narrower than the badge keeps "Sidekick can see" and drops the source name. */
+.viewfinder { container-type: inline-size; }
+@container (max-width: 12rem) {
+  .seeing-source { display: none; }
+  .camera-seeing:not([data-stale="true"]) { gap: .25rem; padding-inline: .4rem; font-size: .62rem; }
+}
 .seeing-dot { width: .45rem; height: .45rem; flex: none; border-radius: 50%; background: #5ee08a; }
 .camera-seeing[data-stale="true"] .seeing-dot { background: #f5b942; }
 .camera-seeing[data-stale="true"] { color: #ffe2a8; }
@@ -520,10 +526,18 @@ button.voice-orb[aria-disabled="true"] { cursor: default; }
 
 @media (max-width: 650px) {
   .chat-brand .wordmark { font-size: 1.55rem; }
-  /* On a phone the preview takes the panel's width, so what Sidekick sees is big enough to check. */
+  .camera-panel { grid-template-columns: minmax(5.5rem, 31%) minmax(0, 1fr); column-gap: .55rem; }
+  .camera-device { max-width: 100%; }
+}
+
+/* A phone with the height for it: the preview takes the panel's width, so what Sidekick sees is big enough to
+   check. A shorter phone keeps it beside the controls, so the captions keep their room. */
+@media (max-width: 650px) and (min-height: 700px) {
   .camera-panel { grid-template-columns: minmax(0, 1fr); }
   .viewfinder { grid-row: auto; height: clamp(10rem, 22dvh, 15rem); }
-  .camera-device { max-width: 100%; }
+}
+@media (min-width: 651px) and (min-height: 700px) {
+  .viewfinder { min-height: 7.5rem; }
 }
 
 @media (max-width: 699px) {

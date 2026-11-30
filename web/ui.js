@@ -350,13 +350,14 @@ async function watchBook(card, id) {
 
 export function renderMemories() {
   scrapbook.replaceChildren();
-  scrapbookEmpty.hidden = memories.length > 0;
-  for (const entry of memories) {
+  const shown = memories.filter(({ image }) => image);
+  scrapbookEmpty.hidden = shown.length > 0;
+  for (const entry of shown) {
     const item = document.createElement("li");
     const card = document.createElement("figure");
     card.className = "memory-card";
     const photo = document.createElement("img");
-    if (entry.image) photo.src = entry.image;
+    photo.src = entry.image;
     photo.alt = entry.caption;
     photo.loading = "lazy";
     const label = document.createElement("h3");

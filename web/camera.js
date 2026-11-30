@@ -20,6 +20,7 @@ const flipCamera = document.querySelector("#flip-camera");
 const shutterFlash = document.querySelector("#shutter-flash");
 const seeing = document.querySelector("#camera-seeing");
 const seeingText = document.querySelector("#camera-seeing-text");
+const seeingSource = document.querySelector("#camera-seeing-source");
 const canvas = document.createElement("canvas");
 const context = canvas.getContext("2d");
 const mobileCamera = navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
@@ -59,9 +60,8 @@ function renderSeeing() {
   if (!showing) return;
   const stale = source === "xiao" && camera.ageMs > XIAO_STALE_MS;
   seeing.dataset.stale = String(stale);
-  seeingText.textContent = stale
-    ? `XIAO image is ${Math.round(camera.ageMs / 1000)} s old`
-    : `Sidekick can see · ${SOURCE_NAMES[source]}`;
+  seeingText.textContent = stale ? `XIAO image is ${Math.round(camera.ageMs / 1000)} s old` : "Sidekick can see";
+  seeingSource.textContent = stale ? "" : ` · ${SOURCE_NAMES[source]}`;
 }
 
 export function flashShutter() {
