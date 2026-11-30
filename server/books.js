@@ -151,7 +151,7 @@ router.delete("/:id/assets/:assetId", withBook, async (req, res) => {
 
 /**
  * Start (or resume) making `principal`'s book from a confirmed brief, on their keys. Idempotent. Throws a 4xx error for
- * bad input or a guest over their budget, who is charged a book when a draft starts.
+ * bad input or a guest over their budget, who is charged a book for each new plan (a draft or a changed brief).
  */
 export async function makeBook(id, value, principal) {
   const job = await getJob(id, principal);
@@ -161,7 +161,7 @@ export async function makeBook(id, value, principal) {
   if (job.status === "making" && isRunning(job.id)) return "making";
   if (!job.assets.length && !brief.story) throw badRequest("Upload a photo, video or story first.");
   const fresh = job.status === "draft" || JSON.stringify(job.brief) !== JSON.stringify(brief);
-  if (job.status === "draft") spend(principal, "books");
+  if (fresh) spend(principal, "books");
   await update(job.id, (saved) => {
     if (fresh) Object.assign(saved, { brief, research: null, book: null, steps: initialSteps(brief) });
     for (const item of saved.steps) if (item.state === "failed") item.state = "pending";
