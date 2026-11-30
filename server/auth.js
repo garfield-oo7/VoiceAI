@@ -23,6 +23,7 @@ const GUEST_ENV = Object.freeze({
 const GUEST_COOKIE = "sk_guest";
 const KEY_HEADER = "X-OpenAI-Key";
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 const PASSCODE = process.env.OWNER_PASSCODE?.trim() || "";
 const FRAME_TOKEN = process.env.XIAO_TOKEN?.trim() || "";
 // A restart keeps the owner signed in; changing the passcode signs every device out.
@@ -91,8 +92,12 @@ export function guard(req, res, next) {
   res.status(403).json({ error: "Requests from another site are refused." });
 }
 
-/** A key travels only over HTTPS (the tunnel says so in X-Forwarded-Proto) or to this machine. */
-const keyAllowed = (req) => req.secure || LOCAL_HOSTS.has(req.hostname);
+/**
+ * A passcode, an owner cookie or a key travels only over HTTPS (the tunnel says so in X-Forwarded-Proto, trusted from
+ * loopback only) or from a browser on this machine: a loopback socket and a local host name. A LAN client over plain
+ * HTTP is neither, whatever Host it sends.
+ */
+const privateLink = (req) => req.secure || (LOOPBACK.has(req.socket.remoteAddress) && LOCAL_HOSTS.has(req.hostname));
 
 /** The guest's env: this request's key, and the session's signal, which stops every provider call when it closes. */
 export function guestPrincipal(session, key) {
@@ -118,7 +123,7 @@ function overLimit(map, req, res, max) {
  */
 export function resolvePrincipal(req, _res, next) {
   req.principal = null;
-  if (isOwnerToken(cookie(req, OWNER_COOKIE))) {
+  if (privateLink(req) && isOwnerToken(cookie(req, OWNER_COOKIE))) {
     req.principal = OWNER;
     return next();
   }
@@ -126,7 +131,7 @@ export function resolvePrincipal(req, _res, next) {
   const session = findGuest(token);
   if (session) {
     touch(session);
-    const key = keyAllowed(req) ? req.get(KEY_HEADER)?.trim() : "";
+    const key = privateLink(req) ? req.get(KEY_HEADER)?.trim() : "";
     req.principal = guestPrincipal(session, key);
   } else if (token) {
     req.sessionGone = true;
@@ -181,7 +186,7 @@ async function keyWorks(key) {
  */
 authRouter.post("/guest", express.json({ limit: "1kb" }), async (req, res) => {
   res.set("Cache-Control", "no-store");
-  if (!keyAllowed(req)) return res.status(400).json({ error: "Open Sidekick over https to use your own key." });
+  if (!privateLink(req)) return res.status(400).json({ error: "Open Sidekick over https to use your own key." });
   if (overLimit(guestTries, req, res, GUEST_SIGN_INS)) {
     return res.status(429).json({ error: "Too many sign-ins. Wait ten minutes, then try again." });
   }
@@ -232,6 +237,7 @@ authRouter.post("/signout", async (req, res) => {
 authRouter.post("/owner", express.json({ limit: "1kb" }), (req, res) => {
   res.set("Cache-Control", "no-store");
   if (!PASSCODE) return res.status(503).json({ error: "Owner sign-in is not set up on this server." });
+  if (!privateLink(req)) return res.status(400).json({ error: "Open Sidekick over https to sign in as the owner." });
   if (overLimit(tries, req, res, TRIES)) return res.status(429).json({ error: "Too many tries. Wait ten minutes, then try again." });
   const passcode = req.body?.passcode;
   if (typeof passcode !== "string" || !same(passcode.trim(), PASSCODE)) {
