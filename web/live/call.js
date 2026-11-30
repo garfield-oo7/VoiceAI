@@ -210,11 +210,20 @@ function holdCandidate(call, turn, always = false) {
 }
 
 /**
- * A voice candidate that has stopped and said something real now owes a reply, and is accepted. The caption words
- * streamed so far count, so a reply is asked for at speech_stopped instead of waiting about 0.6 s for the final caption.
+ * What a candidate has said so far: its final caption, or the words streamed before it from two words on. A lone
+ * streamed word waits for the final caption, because it can still become a filler ("Thank" of "Thank you").
+ */
+function saidSoFar(turn) {
+  if (turn.userText) return turn.userText;
+  return (turn.caption.match(/[\p{L}\p{M}\p{N}]+/gu)?.length ?? 0) >= 2 ? turn.caption : "";
+}
+
+/**
+ * A voice candidate that has stopped and said something real now owes a reply, and is accepted. The streamed words
+ * count, so a reply is asked for at speech_stopped instead of waiting about 0.6 s for the final caption.
  */
 function settle(call, turn) {
-  if (turn.origin !== "voice" || call.heard !== turn || !turn.stopped || !heardSpeech(call, turn.userText || turn.caption)) return;
+  if (turn.origin !== "voice" || call.heard !== turn || !turn.stopped || !heardSpeech(call, saidSoFar(turn))) return;
   turn.owes = true;
   accept(call, turn);
 }
@@ -339,8 +348,8 @@ function keepHeard(call, responseId) {
 }
 
 /**
- * Run a tool call as soon as its arguments are complete, while its response (the "Let me check" preamble) may still
- * be going: a lookup gains the preamble's playback. Its output goes out from flushTools.
+ * Run a tool call: a lookup as soon as its arguments are complete, while its response (the "Let me check" preamble)
+ * may still be going, the others at response.done. Its output goes out from flushTools.
  */
 function startTool(call, turn, item) {
   if (turn.tools.has(item.call_id)) return;
@@ -580,9 +589,13 @@ function handleEvent(call, event) {
       }
       break;
     case EVENT.outputItemDone: {
+      // Only a lookup starts early: the others are quick, and create_book and save_memory should not act for a
+      // response that is then cancelled.
       const { item } = event;
       const turn = call.response?.id === event.response_id ? call.response.turn : null;
-      if (item?.type === ITEM.toolCall && item.status === "completed" && unfinished(turn)) startTool(call, turn, item);
+      if (item?.type === ITEM.toolCall && item.name === "lookup_current_info" && item.status === "completed" && unfinished(turn)) {
+        startTool(call, turn, item);
+      }
       break;
     }
     case EVENT.responseDone:
