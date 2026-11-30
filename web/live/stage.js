@@ -58,11 +58,17 @@ export function setStatus(message, state = "live") {
 /** The orb's loudness meter: one AnalyserNode per stream (the mic and Sidekick's voice), read each frame. */
 let meter = null;
 
-/** Start the meter in the start tap, so the AudioContext is allowed to run. */
+/** Start the meter in the start tap, so the AudioContext is allowed to run. The orb is decoration: a failure only stills it. */
 export function startLevels() {
   stopLevels();
-  const context = new AudioContext();
-  void context.resume();
+  let context;
+  try {
+    context = new AudioContext();
+    void context.resume();
+  } catch (error) {
+    console.warn("Could not start the voice level meter.", error);
+    return;
+  }
   meter = { context, analysers: [], samples: new Float32Array(1024), level: 0, shown: 0, frame: 0 };
   const tick = () => {
     let loudest = 0;
@@ -87,10 +93,14 @@ export function startLevels() {
 /** Add a stream to the meter. It is never connected to the speakers, so nothing plays twice. */
 export function measureLevel(stream) {
   if (!meter) return;
-  const analyser = meter.context.createAnalyser();
-  analyser.fftSize = meter.samples.length;
-  meter.context.createMediaStreamSource(stream).connect(analyser);
-  meter.analysers.push(analyser);
+  try {
+    const analyser = meter.context.createAnalyser();
+    analyser.fftSize = meter.samples.length;
+    meter.context.createMediaStreamSource(stream).connect(analyser);
+    meter.analysers.push(analyser);
+  } catch (error) {
+    console.warn("Could not measure a voice level.", error);
+  }
 }
 
 export function stopLevels() {

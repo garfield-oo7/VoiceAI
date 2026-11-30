@@ -116,6 +116,8 @@ function accept(call, turn) {
   call.notice = null;
   if (call.turn === turn) return;
   supersede(call, call.turn);
+  // A finished turn's reply can still be playing, so this runs whatever phase the old turn is in.
+  interrupt(call);
   call.turn = turn;
 }
 
@@ -129,7 +131,6 @@ function supersede(call, turn) {
     tool.state = "cancelled";
     sendToolOutput(call, callId, { error: "cancelled" });
   }
-  interrupt(call);
 }
 
 /** The only client interrupt: cancel the active response and drop the audio still queued to play. */
@@ -469,8 +470,8 @@ export async function startCall() {
     peer.ontrack = ({ streams, track }) => {
       if (currentCall !== call) return;
       speaker.srcObject = streams[0] || new MediaStream([track]);
-      measureLevel(speaker.srcObject);
       playSpeaker(call);
+      measureLevel(speaker.srcObject);
     };
     peer.onconnectionstatechange = () => {
       if (currentCall !== call) return;
