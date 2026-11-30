@@ -2,8 +2,9 @@
 // gate() (the main page) or requireSignIn() (Create and the book viewer) before anything that reaches the server.
 //
 // The owner signs in with the passcode (an HttpOnly cookie). A guest pastes their own OpenAI key: it stays in this
-// tab's sessionStorage and goes in X-OpenAI-Key only on the routes that spend it; the guest's cookie names a session
-// the server wipes once the tab leaves.
+// page's memory, never in storage a browser could restore, and goes in X-OpenAI-Key only on the routes that spend it.
+// The guest's cookie names a session the server wipes once the tab leaves; a page loaded while it is still alive asks
+// for the key again.
 const ME = new URL("api/auth/me", import.meta.url);
 const OWNER = new URL("api/auth/owner", import.meta.url);
 const GUEST = new URL("api/auth/guest", import.meta.url);
@@ -11,7 +12,8 @@ const HEARTBEAT = new URL("api/auth/heartbeat", import.meta.url);
 const LEAVE = new URL("api/auth/leave", import.meta.url);
 const SIGN_OUT = new URL("api/auth/signout", import.meta.url);
 const HOME = new URL("./", import.meta.url);
-const KEY_STORE = "sidekick.guestKey";
+/** Where tabs kept the key before it moved to memory; removed on load from any tab that still has it. */
+const OLD_KEY_STORE = "sidekick.guestKey";
 const HEARTBEAT_MS = 15_000;
 /** The routes that spend the caller's OpenAI key: the only ones a guest's key is sent to. */
 const SPENDS = /^\/(session|api\/chat|api\/lookup|api\/books\/[^/]+\/(look|make)|api\/create\/(story|script))$/;
@@ -19,27 +21,21 @@ const MESSAGES = {
   session_gone: "Your guest session ended, and what it made was deleted. Sign in again to start a new one.",
   key_rejected: "OpenAI didn't accept your key. Sign in again with a working key.",
   signed_out: "You've been signed out. Sign in again to carry on.",
+  key_needed: "Your guest session is still open. Enter your OpenAI key to carry on.",
 };
 
 /** "owner", "guest", "open" (a host with no sign-in, such as the Site build), or null until known. */
 export let signedInAs = null;
 let memoryKey = "";
 let reopening = null;
+try {
+  sessionStorage.removeItem(OLD_KEY_STORE);
+} catch {}
 
-function readKey() {
-  try {
-    return sessionStorage.getItem(KEY_STORE) || memoryKey;
-  } catch {
-    return memoryKey;
-  }
-}
+const readKey = () => memoryKey;
 
 function keepKey(key) {
   memoryKey = key;
-  try {
-    if (key) sessionStorage.setItem(KEY_STORE, key);
-    else sessionStorage.removeItem(KEY_STORE);
-  } catch {}
 }
 
 /**
@@ -90,7 +86,7 @@ function startHeartbeat() {
 
 /**
  * fetch for this site's server. A guest's key goes along on the routes that spend it. A guest whose session was wiped
- * (a long sleep, a server restart) gets a new one from the key still in the tab and the request is sent once more;
+ * (a long sleep, a server restart) gets a new one from the key this page holds and the request is sent once more;
  * any other 401 goes back to the sign-in screen.
  */
 export async function api(input, init = {}) {
@@ -133,15 +129,20 @@ export async function signOut() {
   location.replace(HOME.pathname);
 }
 
-/** Show the sign-in screen until the owner or a guest signs in; resolves once the page may boot. */
+/**
+ * Show the sign-in screen until the owner or a guest signs in; resolves once the page may boot. A guest session that
+ * is still open but whose key this page does not hold (a reload) asks for the key; the server carries the session on
+ * when it is the same key.
+ */
 export async function gate() {
   const shell = document.querySelector(".shell");
   const screen = document.querySelector("#gate");
-  const reason = new URLSearchParams(location.search).get("signin");
+  let reason = new URLSearchParams(location.search).get("signin");
   signedInAs = await whoAmI().catch(() => null);
-  // A guest tab whose session ended (or a reload after a restart) picks up again from the key it still holds.
-  if (signedInAs === null && readKey() && !reason) signedInAs = await openGuest(readKey()).then((failed) => (failed ? null : "guest"), () => null);
-  if (signedInAs === "guest" && !readKey()) signedInAs = null;
+  if (signedInAs === "guest" && !readKey()) {
+    signedInAs = null;
+    reason ??= "key_needed";
+  }
   if (signedInAs) {
     startHeartbeat();
     shell.hidden = false;
@@ -150,7 +151,7 @@ export async function gate() {
   const error = document.querySelector("#gate-error");
   error.textContent = MESSAGES[reason] ?? "";
   screen.hidden = false;
-  document.querySelector("#gate-passcode").focus();
+  document.querySelector(reason === "key_needed" ? "#gate-key" : "#gate-passcode").focus();
   signedInAs = await new Promise((resolve) => {
     signInForm(document.querySelector("#gate-owner"), async () => {
       const response = await fetch(OWNER, {
@@ -174,7 +175,7 @@ export async function gate() {
   document.querySelector("#gate-key").value = "";
   const next = nextPath();
   if (next) return new Promise(() => location.replace(next));
-  if (reason) history.replaceState(history.state, "", location.pathname + location.hash);
+  if (location.search.includes("signin=")) history.replaceState(history.state, "", location.pathname + location.hash);
   startHeartbeat();
   screen.hidden = true;
   shell.hidden = false;
@@ -203,11 +204,11 @@ function signInForm(form, submit) {
 
 /**
  * For pages other than the main one: send a device that is not signed in to the sign-in screen, then back here. With
- * `needsKey` (Create spends the key), a guest tab without its key goes there too.
+ * `needsKey` (Create spends the key), a guest is asked for their key on this page, since the key never leaves a page.
  */
 export async function requireSignIn({ needsKey = false } = {}) {
   signedInAs = await whoAmI().catch(() => null);
-  if (signedInAs === "guest" && needsKey && !readKey()) signedInAs = null;
+  if (signedInAs === "guest" && needsKey && !readKey()) signedInAs = await askForKey();
   if (signedInAs) {
     startHeartbeat();
     addEventListener("pagehide", leaving);
@@ -216,4 +217,48 @@ export async function requireSignIn({ needsKey = false } = {}) {
   const here = location.pathname + location.search + location.hash;
   location.replace(`${HOME.pathname}?next=${encodeURIComponent(here)}`);
   await new Promise(() => {});
+}
+
+/**
+ * A guest on a page that spends their key, which this page does not hold yet: a key form over the page until the
+ * server accepts the key (and carries the session on when it is the same key). Resolves "guest".
+ */
+function askForKey() {
+  const screen = document.createElement("main");
+  screen.className = "gate";
+  screen.innerHTML = `
+    <div class="gate-card">
+      <p class="gate-error" role="alert"></p>
+      <form>
+        <label for="key-again">Enter your OpenAI key to carry on</label>
+        <input id="key-again" type="password" autocomplete="off" spellcheck="false" placeholder="sk-…" required>
+        <button type="submit">Continue</button>
+        <p class="gate-note">Your key stays in this page. Sidekick asks for it again on each page that uses it.</p>
+      </form>
+    </div>`;
+  const hidden = [...document.body.children].filter((child) => !child.hidden);
+  for (const child of hidden) child.hidden = true;
+  document.body.prepend(screen);
+  const form = screen.querySelector("form");
+  const error = screen.querySelector(".gate-error");
+  const button = form.querySelector("button");
+  form.querySelector("input").focus();
+  return new Promise((resolve) => {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      button.disabled = true;
+      error.textContent = "";
+      const key = form.querySelector("input").value.trim();
+      const failed = await openGuest(key).catch(() => ({ error: "Can't reach Sidekick. Check your internet connection, then try again." }));
+      button.disabled = false;
+      if (failed) {
+        error.textContent = failed.error;
+        return;
+      }
+      keepKey(key);
+      screen.remove();
+      for (const child of hidden) child.hidden = false;
+      resolve("guest");
+    });
+  });
 }
