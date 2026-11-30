@@ -256,29 +256,49 @@ function adopt(call, options) {
 export function applySettings() {
   const call = currentCall;
   if (!call) return;
-  const wanted = selectedOptions();
-  call.relinkWanted = RELINK_OPTIONS.some((key) => wanted[key] !== call.options[key]);
-  if (!call.relinkWanted && UPDATE_OPTIONS.some((key) => wanted[key] !== call.options[key])) void updateSession(call, wanted);
+  reconcileSettings(call);
   renderVoicePill();
   step(call);
 }
 
+/**
+ * Bring the session to the options selected now. It runs on a change, when a session opens (a change made while
+ * connecting) and after each update is acknowledged (a change made while one was in flight), so the last choice wins.
+ */
+function reconcileSettings(call) {
+  const wanted = selectedOptions();
+  call.relinkWanted = RELINK_OPTIONS.some((key) => wanted[key] !== call.options[key]);
+  if (call.relinkWanted || call.link !== "live" || call.updating) return;
+  if (UPDATE_OPTIONS.some((key) => wanted[key] !== call.options[key])) void updateSession(call, wanted);
+}
+
+/** One update at a time, for the session it was asked on: a reconnect drops it (relink clears `call.updating`). */
 async function updateSession(call, wanted) {
-  const options = { ...wanted, voice: call.options.voice, model: call.options.model, pushToTalk: call.options.pushToTalk };
+  const update = {
+    options: { ...wanted, voice: call.options.voice, model: call.options.model, pushToTalk: call.options.pushToTalk },
+    eventId: `settings_${++call.creates}`,
+    sent: false,
+  };
+  call.updating = update;
   try {
     const response = await fetch(API.sessionConfig, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(options),
+      body: JSON.stringify(update.options),
       signal: call.abort.signal,
     });
     // A server without this route (the public site build) keeps the session as it is; the pill keeps showing that.
-    if (!response.ok) return;
-    const { session } = await response.json();
-    if (call.link === "live" && send(call, { type: EVENT.updateSession, session })) call.updating = options;
+    if (response.ok) {
+      const { session } = await response.json();
+      if (call.updating === update && send(call, { type: EVENT.updateSession, event_id: update.eventId, session })) {
+        update.sent = true;
+        return;
+      }
+    }
   } catch (error) {
     if (!call.abort.signal.aborted) console.warn("Could not change the voice settings.", error);
   }
+  if (call.updating === update) call.updating = null;
 }
 
 async function runTools(call, turn, items) {
@@ -451,8 +471,10 @@ function handleEvent(call, event) {
       adopt(call, { voice: event.session.audio?.output?.voice ?? call.options.voice, model: event.session.model ?? call.options.model });
       break;
     case EVENT.sessionUpdated:
-      if (call.updating) adopt(call, call.updating);
+      if (!call.updating?.sent) break;
+      adopt(call, call.updating.options);
       call.updating = null;
+      reconcileSettings(call);
       break;
     case EVENT.responseCreated: {
       const pending = call.response;
@@ -478,6 +500,7 @@ function handleEvent(call, event) {
       const error = event.error;
       // Our own cancel can race the response's end; that is not worth showing.
       if (error?.code === "response_cancel_not_active") break;
+      if (error?.event_id && error.event_id === call.updating?.eventId) call.updating = null;
       if (call.response && !call.response.id && error?.event_id === call.response.eventId) {
         const { turn } = call.response;
         call.response = null;
@@ -620,6 +643,7 @@ async function connect(call, { greet }) {
     if (!current()) return;
     clearTimeout(call.connectionTimer);
     call.link = "live";
+    reconcileSettings(call);
     for (const turn of call.conversation.turns.slice(-CHAT_TURNS)) sendVoiceContext(call, turn);
     void sendInterview(call);
     if (greet && !call.conversation.turns.length) call.queue.push(newTurn(call, "greeting"));
