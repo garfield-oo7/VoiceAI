@@ -1,9 +1,8 @@
-import { uploadLibraryImage } from "../library.js";
 import { API, CHAT_TURNS, demo, stopTracks } from "../shared.js";
 import { camera, captureFrame, flashShutter } from "../camera.js";
 import { renderVoicePill, selectedOptions } from "../settings.js";
 import { amendTurn, openConversation, recordTurn } from "../store.js";
-import { addTranscript, clearAnswerChips, removeLiveRow, renderHistory } from "../ui.js";
+import { addFrameThumb, addTranscript, clearAnswerChips, removeLiveRow, renderHistory } from "../ui.js";
 import { finishSpeech, followSpeech, heardWords, listenSpeech, renderSpeech, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
 import { cue, measureLevel, render, setStatus, startLevels, stopLevels } from "./stage.js";
 import { runTool } from "./tools.js";
@@ -60,11 +59,18 @@ function sendFrame(call, turn) {
     const imageUrl = turn.frame;
     if (imageUrl && sendConversationItem(call, "user", [{ type: ITEM.image, image_url: imageUrl }])) {
       flashShutter();
-      void uploadLibraryImage({ image: imageUrl, source: camera.source, kind: "look" });
+      turn.frameOut = { image: imageUrl, source: camera.source };
+      showTurnFrame(call, turn);
     }
   } catch (error) {
     console.warn("Could not capture a frame for this voice turn.", error);
   }
+}
+
+/** Put the frame a turn sent under its row; a push-to-talk row can appear after its frame went out. */
+function showTurnFrame(call, turn) {
+  const row = turn?.frameOut && (turn.row ?? call.lines.get(turn.userItemId)?.parentElement);
+  if (row) addFrameThumb(row, turn.frameOut.image, turn.frameOut.source);
 }
 
 /** In a book interview any real word can be an answer ("Mia", "6", "Dad"), so only fillers are dropped. */
@@ -453,7 +459,10 @@ function handleEvent(call, event) {
       }
       const row = call.lines.get(event.item_id)?.parentElement;
       // A dropped candidate shows no row unless its final caption counts ("Um." would flash under the answer).
-      if (turn.phase !== "dropped" && (!row || row.hasAttribute("data-live"))) addTranscript("user", event.delta, { lines: call.lines, id: event.item_id, append: true, partial: true });
+      if (turn.phase !== "dropped" && (!row || row.hasAttribute("data-live"))) {
+        addTranscript("user", event.delta, { lines: call.lines, id: event.item_id, append: true, partial: true });
+        showTurnFrame(call, turn);
+      }
       holdCandidate(call, turn);
       settle(call, turn);
       break;
@@ -479,6 +488,7 @@ function handleEvent(call, event) {
       clearTimeout(turn.holdTimer);
       clearAnswerChips();
       addTranscript("user", event.transcript, { lines: call.lines, id: event.item_id });
+      showTurnFrame(call, turn);
       recordTurn(call.conversation, "user", event.transcript);
       // A caption later than the candidate's wait still counts. When a newer candidate (a cough) dropped it, it is
       // accepted now, and the newer one still holds its reply until that one counts too or is dropped.
@@ -922,12 +932,12 @@ export function resumeCall() {
 
 /**
  * Typed text in a live call is spoken: it stops whatever Sidekick is saying or hearing, goes in as a user item with
- * the camera view as it was sent, and owes a reply. `record` is the turn chat.js already recorded and showed.
+ * the camera view as it was sent, and owes a reply. `record` is the turn chat.js already recorded, shown in `row`.
  */
-export function sendTyped(call, record) {
+export function sendTyped(call, record, row) {
   drop(call, call.heard);
   call.queue = call.queue.filter(({ origin }) => origin !== "greeting");
-  const turn = Object.assign(newTurn(call, "typed"), { userText: record.text });
+  const turn = Object.assign(newTurn(call, "typed"), { userText: record.text, row });
   accept(call, turn);
   sendVoiceContext(call, record);
   captureTurnFrame(call, turn);

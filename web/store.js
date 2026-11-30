@@ -1,4 +1,3 @@
-import { uploadLibraryImage } from "./library.js";
 import { JPEG_PREFIX } from "./shared.js";
 
 const SCRAPBOOK_KEY = "sidekick.scrapbook";
@@ -19,7 +18,10 @@ export function connectStore({ renderHistory, renderMemories }) {
 
 export let sessions = loadHistory();
 export let activeConversation = sessions.find(({ id }) => id === readActive()) ?? null;
-/** Memories newest first: `{ id, label, caption, time, image }`, `image` a JPEG data URL once its photo is loaded. */
+/**
+ * Memories newest first: `{ id, label, caption, time, source, shared, image }`, `image` a JPEG data URL once its photo
+ * is loaded, `shared` once the user put it in the Library.
+ */
 export let memories = loadMemories();
 /** False when IndexedDB cannot be used: the scrapbook then keeps its photos inline, as before. */
 let photoDb = true;
@@ -151,9 +153,8 @@ export async function syncMemory(memory) {
 /** Keep a memory in the scrapbook. Resolves (never rejects) once it is stored, or with `persisted: false`. */
 export async function addMemory(memory, source) {
   const { image, label, caption, time } = memory;
-  void uploadLibraryImage({ image, source, kind: "memory", label, caption });
   await photosReady;
-  const entry = { id: newId(), label, caption, time, image };
+  const entry = { id: newId(), label, caption, time, source, image };
   const dropped = [entry, ...memories].slice(MAX_MEMORIES);
   memories = [entry, ...memories].slice(0, MAX_MEMORIES);
   hooks.renderMemories();
@@ -166,6 +167,15 @@ export async function addMemory(memory, source) {
   } catch (error) {
     console.warn("Could not store scrapbook.", error);
     return { saved: true, persisted: false, label, time };
+  }
+}
+
+export function markShared(memory) {
+  memory.shared = true;
+  try {
+    saveMemories();
+  } catch (error) {
+    console.warn("Could not store scrapbook.", error);
   }
 }
 

@@ -1,6 +1,9 @@
 import { API, JPEG_PREFIX, demo, stopTracks } from "./shared.js";
 
 const POLL_INTERVAL_MS = 1_000;
+/** A XIAO image older than this is called out: the board has stopped sending, so Sidekick sees the past. */
+const XIAO_STALE_MS = 5_000;
+const SOURCE_NAMES = { phone: "This device", xiao: "XIAO" };
 const FRAME_WIDTH = 640;
 const CAMERA_ID_KEY = "sidekick.cameraId";
 const FACING_KEY = "sidekick.facing";
@@ -15,6 +18,8 @@ const cameraInputs = document.querySelectorAll('input[name="camera"]');
 const cameraDevice = document.querySelector("#camera-device");
 const flipCamera = document.querySelector("#flip-camera");
 const shutterFlash = document.querySelector("#shutter-flash");
+const seeing = document.querySelector("#camera-seeing");
+const seeingText = document.querySelector("#camera-seeing-text");
 const canvas = document.createElement("canvas");
 const context = canvas.getContext("2d");
 const mobileCamera = navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
@@ -43,6 +48,20 @@ export function showCameraMessage(message, canStart = false) {
   cameraStart.disabled = !canStart;
   flipCamera.hidden = !demo && camera?.source !== "phone";
   flipCamera.disabled = demo || Boolean(message) || (!mobileCamera && cameraDevice.options.length < 3);
+  renderSeeing();
+}
+
+/** The "Sidekick can see" badge on the preview: shown while a picture is there to send, with its source and age. */
+function renderSeeing() {
+  const source = camera?.source;
+  const showing = !demo && Boolean(SOURCE_NAMES[source]) && !cameraMessage.textContent;
+  seeing.hidden = !showing;
+  if (!showing) return;
+  const stale = source === "xiao" && camera.ageMs > XIAO_STALE_MS;
+  seeing.dataset.stale = String(stale);
+  seeingText.textContent = stale
+    ? `XIAO image is ${Math.round(camera.ageMs / 1000)} s old`
+    : `Sidekick can see · ${SOURCE_NAMES[source]}`;
 }
 
 export function flashShutter() {
@@ -166,7 +185,14 @@ async function openDeviceCamera(preview) {
 }
 
 function pollImage(preview) {
-  const poll = () => {
+  const poll = async () => {
+    if (camera !== preview) return;
+    try {
+      const response = await fetch(API.frameStatus, { cache: "no-store" });
+      preview.ageMs = response.ok ? (await response.json()).ageMs : null;
+    } catch {
+      preview.ageMs = null;
+    }
     if (camera === preview) image.src = API.frame + "?t=" + Date.now();
   };
   image.onload = () => {

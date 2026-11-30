@@ -305,7 +305,7 @@ app.post("/api/chat", express.json({ limit: "2mb" }), async (req, res) => {
   if (image) {
     input.at(-1).content = [
       { type: "input_text", text: turns.at(-1).text },
-      { type: "input_image", image_url: image, detail: "low" },
+      { type: "input_image", image_url: image, detail: "auto" },
     ];
   }
   const tools = [WEB_SEARCH_TOOL, weatherTool, ...(image ? [memoryTool] : []), ...(interview ? [ASK_TOOL, CREATE_BOOK_TOOL] : [])];

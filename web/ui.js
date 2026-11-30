@@ -1,5 +1,6 @@
+import { uploadLibraryImage } from "./library.js";
 import { API, BRAND } from "./shared.js";
-import { activeConversation, continueConversation, memories, removeSession, sessions } from "./store.js";
+import { activeConversation, continueConversation, markShared, memories, removeSession, sessions } from "./store.js";
 import { currentCall } from "./live/transport.js";
 
 const BOOK_POLL_MS = 2_500;
@@ -127,6 +128,40 @@ export function addTranscript(role, text, { lines, id, append = false, partial =
   line.after(...turnDetails(details, { live: true }));
   renderTranscriptState();
   if (followTranscript) transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
+  return line.parentElement;
+}
+
+/**
+ * The camera view a user turn sent, under its text. Camera images stay private: only Share to Library publishes one.
+ * `source` is "phone" or "xiao".
+ */
+export function addFrameThumb(row, image, source) {
+  if (!row || row.querySelector(".turn-frame")) return;
+  const frame = document.createElement("div");
+  frame.className = "turn-frame";
+  const thumb = document.createElement("img");
+  thumb.src = image;
+  thumb.alt = "What Sidekick saw";
+  frame.append(thumb, shareButton(() => ({ image, source, kind: "look", prompt: row.querySelector("p")?.textContent.slice(0, 500) })));
+  row.append(frame);
+}
+
+/** A Share to Library button; `entry()` gives the Library upload when it is pressed. */
+function shareButton(entry, { shared = false, onShared } = {}) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "share-library";
+  button.textContent = shared ? "Shared" : "Share to Library";
+  button.disabled = shared;
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    button.textContent = "Sharing…";
+    const ok = await uploadLibraryImage(entry());
+    button.textContent = ok ? "Shared" : "Couldn't share. Retry";
+    button.disabled = ok;
+    if (ok) onShared?.();
+  });
+  return button;
 }
 
 /** Remove a user row that never became a request ("um", a cough). A finished row stays. */
@@ -335,7 +370,9 @@ export function renderMemories() {
       timeStyle: "short",
     });
     const details = document.createElement("figcaption");
-    details.append(label, caption, time);
+    const share = shareButton(() => ({ image: entry.image, source: entry.source ?? "phone", kind: "memory", label: entry.label, caption: entry.caption }),
+      { shared: entry.shared, onShared: () => markShared(entry) });
+    details.append(label, caption, time, share);
     card.append(photo, details);
     item.append(card);
     scrapbook.append(item);

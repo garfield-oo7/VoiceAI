@@ -7,6 +7,7 @@ export const API = {
   sessionConfig: "session/config",
   weather: "weather",
   frame: "frame.jpg",
+  frameStatus: "frame/status",
   calls: "https://api.openai.com/v1/realtime/calls",
   channel: "oai-events",
 };

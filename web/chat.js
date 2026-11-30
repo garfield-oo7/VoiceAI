@@ -1,9 +1,8 @@
-import { uploadLibraryImage } from "./library.js";
 import { API, CHAT_TURNS, demo, LIBRARY_JPEG_LENGTH } from "./shared.js";
 import { camera, captureFrame, flashShutter } from "./camera.js";
 import { selectedLanguage } from "./settings.js";
 import { addMemory, openConversation, recordTurn, saveHistory } from "./store.js";
-import { addTranscript, clearAnswerChips } from "./ui.js";
+import { addFrameThumb, addTranscript, clearAnswerChips } from "./ui.js";
 import { queueTurn, sendInterview, sendTyped, sendVoiceContext } from "./live/call.js";
 import { currentCall } from "./live/transport.js";
 
@@ -279,21 +278,21 @@ export async function sendText(text) {
       return;
     }
     const userText = text || describeAttachments(shared);
-    addTranscript("user", userText, { attachments: shared });
+    const row = addTranscript("user", userText, { attachments: shared });
     const turn = recordTurn(conversation, "user", userText, { attachments: shared });
     const call = currentCall?.link === "live" && currentCall.conversation === conversation ? currentCall : null;
     const book = conversation.book;
     if (book && shared.length) book.needsLook = true;
     // In a live call Sidekick answers out loud; files still to look at get the spoken interview instead.
     if (call && !book?.needsLook) {
-      sendTyped(call, turn);
+      sendTyped(call, turn, row);
       setTextStatus();
       return;
     }
     if (call) sendVoiceContext(call, turn);
     if (photo) {
       flashShutter();
-      void uploadLibraryImage({ image: photo, source, kind: "look", prompt: text });
+      addFrameThumb(row, photo, source);
     }
     if (book?.needsLook) {
       setTextStatus("Looking at what you shared…", "connecting");
