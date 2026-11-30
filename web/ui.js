@@ -24,6 +24,10 @@ const pastChatDelete = document.querySelector("#past-chat-delete");
 const transcript = document.querySelector("#transcript");
 const transcriptPanel = document.querySelector("#transcript-panel");
 const welcome = document.querySelector("#welcome");
+const stage = document.querySelector(".stage");
+const callViews = document.querySelector("#call-views");
+const captionsToggle = document.querySelector("#captions-toggle");
+const transcriptToggle = document.querySelector("#transcript-toggle");
 const sidebar = document.querySelector("#sidebar");
 const openSidebar = document.querySelector("#open-sidebar");
 const closeSidebar = document.querySelector("#close-sidebar");
@@ -87,7 +91,8 @@ function sourceList(sources) {
   return list;
 }
 
-export function addTranscript(role, text, { lines, id, append = false, ...details } = {}) {
+/** `partial` marks a user row still being spoken (live caption deltas); a later call without it finalises the row. */
+export function addTranscript(role, text, { lines, id, append = false, partial = false, ...details } = {}) {
   let line = lines?.get(id);
   if (typeof text !== "string" || (!text.trim() && !(line && append))) return;
   const followTranscript = role === "user" && !lines ||
@@ -99,10 +104,49 @@ export function addTranscript(role, text, { lines, id, append = false, ...detail
     lines?.set(id, line);
   }
   line.textContent = append ? line.textContent + text : text;
+  line.parentElement.toggleAttribute("data-live", partial);
   line.after(...turnDetails(details, { live: true }));
   renderTranscriptState();
   if (followTranscript) transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
 }
+
+/** Remove a user row that never became a request ("um", a cough). A finished row stays. */
+export function removeLiveRow(lines, id) {
+  const row = lines.get(id)?.parentElement;
+  if (!row?.hasAttribute("data-live")) return;
+  row.remove();
+  lines.delete(id);
+  renderTranscriptState();
+}
+
+/** During a call the stage shows the last two rows as captions, or every row when the transcript is open. */
+const CAPTIONS_KEY = "sidekick.captions";
+let captionsOn = true;
+try {
+  captionsOn = localStorage.getItem(CAPTIONS_KEY) !== "off";
+} catch {}
+let transcriptOpen = false;
+
+export function renderCallView() {
+  const live = Boolean(currentCall);
+  if (!live) transcriptOpen = false;
+  stage.dataset.view = live && !transcriptOpen ? "captions" : "transcript";
+  stage.dataset.captions = captionsOn ? "on" : "off";
+  callViews.hidden = !live;
+  captionsToggle.setAttribute("aria-pressed", String(captionsOn));
+  transcriptToggle.setAttribute("aria-pressed", String(transcriptOpen));
+}
+
+captionsToggle.addEventListener("click", () => {
+  captionsOn = !captionsOn;
+  try { localStorage.setItem(CAPTIONS_KEY, captionsOn ? "on" : "off"); } catch {}
+  renderCallView();
+});
+transcriptToggle.addEventListener("click", () => {
+  transcriptOpen = !transcriptOpen;
+  renderCallView();
+  if (transcriptOpen) transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
+});
 
 /** What a turn shows under its text: attachments, sources, a book card, and (live only) answer chips. */
 function turnDetails({ attachments: shared, sources, book, options, confirm, interview }, { live = false } = {}) {

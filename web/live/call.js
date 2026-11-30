@@ -3,7 +3,7 @@ import { API, CHAT_TURNS, stopTracks } from "../shared.js";
 import { camera, captureFrame, flashShutter } from "../camera.js";
 import { allowInterrupt, selectedLanguage, selectedPace, selectedTalkMode, selectedTier, selectedVoice, TIERS } from "../settings.js";
 import { openConversation, recordTurn } from "../store.js";
-import { addTranscript, clearAnswerChips, renderHistory } from "../ui.js";
+import { addTranscript, clearAnswerChips, removeLiveRow, renderHistory } from "../ui.js";
 import { finishSpeech, followSpeech, listenSpeech, renderSpeech, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
 import { measureLevel, render, setCallActive, setStatus, startLevels, stopLevels } from "./stage.js";
 import { runTool } from "./tools.js";
@@ -13,8 +13,11 @@ import {
 } from "./transport.js";
 
 const MIC_RESUME_DELAY_MS = 400;
-/** How long a voice candidate waits for its caption after the speech stops before it is dropped. */
-const CANDIDATE_CAPTION_MS = 1_200;
+/**
+ * A voice candidate holds the current turn's reply only while it is saying something: it is dropped after this long
+ * with no new caption words (unless its words so far already count), and this long after its speech stops with no caption.
+ */
+const CANDIDATE_HOLD_MS = 1_200;
 const FILLER_TRANSCRIPTS = new Set(["uh", "um", "hmm", "hm", "you", "thank you", "thanks"]);
 // One-word answers to the book interview's confirm questions, in each supported language.
 const SHORT_ANSWERS = new Set(["yes", "yeah", "yep", "no", "nope", "ok", "对", "是", "好", "不", "行", "ya", "tak", "ஆம்", "சரி"]);
@@ -90,7 +93,7 @@ function applyMic(call) {
 function newTurn(call, origin) {
   const spoken = origin === "voice" || origin === "ptt";
   return {
-    id: call.turnSeq++, origin, phase: spoken ? "hearing" : "settling", userItemId: null, userText: "",
+    id: call.turnSeq++, origin, phase: spoken ? "hearing" : "settling", userItemId: null, userText: "", caption: "",
     stopped: !spoken, owes: !spoken, frameSent: false, tools: new Map(), abort: new AbortController(), sources: null,
   };
 }
@@ -111,7 +114,7 @@ export function queueTurn(call, origin) {
 
 /** Make `turn` the one turn allowed to speak, stopping the one before it. */
 function accept(call, turn) {
-  clearTimeout(turn.captionTimer);
+  clearTimeout(turn.holdTimer);
   if (call.heard === turn) call.heard = null;
   call.notice = null;
   if (call.turn === turn) return;
@@ -144,9 +147,21 @@ export function interrupt(call) {
 
 function drop(call, turn) {
   if (!unfinished(turn)) return;
-  clearTimeout(turn.captionTimer);
+  clearTimeout(turn.holdTimer);
   Object.assign(turn, { phase: "dropped", owes: false });
   if (call.heard === turn) call.heard = null;
+  removeLiveRow(call.lines, turn.userItemId);
+}
+
+/** (Re)start the candidate's hold timer; `always` keeps it running even when the words so far count. */
+function holdCandidate(call, turn, always = false) {
+  clearTimeout(turn.holdTimer);
+  if (call.heard !== turn || (!always && heardSpeech(call, turn.caption))) return;
+  turn.holdTimer = setTimeout(() => {
+    if (call.heard !== turn) return;
+    drop(call, turn);
+    step(call);
+  }, CANDIDATE_HOLD_MS);
 }
 
 /** A voice candidate that has stopped and said something real now owes a reply, and is accepted. */
@@ -226,6 +241,7 @@ function handleEvent(call, event) {
       call.items.set(event.item_id, turn);
       call.heard = turn;
       call.notice = null;
+      holdCandidate(call, turn);
       break;
     }
     case EVENT.speechStopped: {
@@ -234,13 +250,7 @@ function handleEvent(call, event) {
       turn.stopped = true;
       if (turn.phase === "hearing") turn.phase = "settling";
       settle(call, turn);
-      if (call.heard === turn) {
-        turn.captionTimer = setTimeout(() => {
-          if (call.heard !== turn) return;
-          drop(call, turn);
-          step(call);
-        }, CANDIDATE_CAPTION_MS);
-      }
+      holdCandidate(call, turn, true);
       break;
     }
     case EVENT.committed: {
@@ -249,6 +259,21 @@ function handleEvent(call, event) {
         turn.userItemId = event.item_id;
         call.items.set(event.item_id, turn);
       }
+      break;
+    }
+    case EVENT.userDelta: {
+      // The words stream in while the user speaks: show them at once, and keep the candidate's hold while they come.
+      const turn = call.items.get(event.item_id);
+      if (!turn || !event.delta || call.mic.guardedItems.has(event.item_id)) break;
+      turn.caption += event.delta;
+      // Words while the speech is still going: a candidate dropped for its silence is being heard again.
+      if (turn.origin === "voice" && turn.phase === "dropped" && !turn.stopped && !call.heard) {
+        turn.phase = "hearing";
+        call.heard = turn;
+      }
+      const row = call.lines.get(event.item_id)?.parentElement;
+      if (!row || row.hasAttribute("data-live")) addTranscript("user", event.delta, { lines: call.lines, id: event.item_id, append: true, partial: true });
+      holdCandidate(call, turn);
       break;
     }
     case EVENT.userDone: {
@@ -265,6 +290,7 @@ function handleEvent(call, event) {
       turn.userText = event.transcript;
       if (!real) {
         if (call.heard === turn) drop(call, turn);
+        removeLiveRow(call.lines, event.item_id);
         break;
       }
       clearAnswerChips();
@@ -282,6 +308,7 @@ function handleEvent(call, event) {
       if (call.mic.guardedItems.delete(event.item_id)) break;
       const turn = call.items.get(event.item_id);
       if (call.heard === turn) drop(call, turn);
+      removeLiveRow(call.lines, event.item_id);
       break;
     }
     case EVENT.assistantDelta:
@@ -377,7 +404,8 @@ export function stopCall(message = "Stopped", state = "idle") {
   call.link = "ended";
   call.abort.abort();
   call.turn?.abort.abort();
-  clearTimeout(call.heard?.captionTimer);
+  clearTimeout(call.heard?.holdTimer);
+  for (const id of [...call.lines.keys()]) removeLiveRow(call.lines, id);
   finishSpeech(call);
   clearTimeout(call.connectionTimer);
   clearTimeout(call.micResumeTimer);

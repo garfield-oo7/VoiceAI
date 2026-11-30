@@ -4,6 +4,7 @@ export const EVENT = {
   speechStarted: "input_audio_buffer.speech_started",
   speechStopped: "input_audio_buffer.speech_stopped",
   committed: "input_audio_buffer.committed",
+  userDelta: "conversation.item.input_audio_transcription.delta",
   userDone: "conversation.item.input_audio_transcription.completed",
   userFailed: "conversation.item.input_audio_transcription.failed",
   assistantDelta: "response.output_audio_transcript.delta",

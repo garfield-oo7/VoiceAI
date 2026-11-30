@@ -1,3 +1,4 @@
+import { renderCallView } from "../ui.js";
 import { audioUnlock, currentCall, playSpeaker } from "./transport.js";
 
 const status = document.querySelector("#status");
@@ -40,6 +41,7 @@ export function render(call) {
   const label = state === "listening" ? (call.mic.ptt ? "Hold to talk" : "Listening") : LABELS[state];
   const message = idle ? notice.message : call.notice ?? label;
   cameraScreen.dataset.voiceState = state;
+  renderCallView();
   // #status is a live region, so it is only written when its text changes.
   if (status.textContent !== message) status.textContent = message;
   status.dataset.state = idle ? notice.state : call.notice ? "error" : /^(permission|connecting|reconnecting)$/.test(state) ? "connecting" : "live";
