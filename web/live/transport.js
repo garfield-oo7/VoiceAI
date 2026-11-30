@@ -1,6 +1,8 @@
 export const EVENT = {
   error: "error",
   sessionCreated: "session.created",
+  sessionUpdated: "session.updated",
+  updateSession: "session.update",
   speechStarted: "input_audio_buffer.speech_started",
   speechStopped: "input_audio_buffer.speech_stopped",
   committed: "input_audio_buffer.committed",

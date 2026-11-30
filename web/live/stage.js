@@ -5,7 +5,6 @@ const status = document.querySelector("#status");
 const cameraScreen = document.querySelector("#camera-screen");
 const callButton = document.querySelector("#call");
 const stopVoiceButton = document.querySelector("#stop-voice");
-const voiceHint = document.querySelector("#voice-hint");
 const voiceOrb = document.querySelector("#voice-orb");
 
 /** Call actions app.js registers at boot, so the controls never import the call. */
@@ -71,7 +70,6 @@ export function render(call) {
   else callButton.removeAttribute("aria-keyshortcuts");
   setLabel(callButton, !call ? "Start voice" : ptt ? "Hold to talk" : muted ? "Unmute microphone" : "Mute microphone");
   stopVoiceButton.hidden = !call;
-  voiceHint.hidden = !call;
   if (!voiceOrb) return;
   const action = !call ? "Start voice" : ptt ? "Hold to talk" : STOPPABLE.has(state) ? "Stop Sidekick" : null;
   setLabel(voiceOrb, action ?? label);
@@ -100,10 +98,10 @@ export function startLevels() {
     console.warn("Could not start the voice level meter.", error);
     return;
   }
-  meter = { context, analysers: [], samples: new Float32Array(1024), level: 0, shown: 0, frame: 0 };
+  meter = { context, analysers: new Map(), samples: new Float32Array(1024), level: 0, shown: 0, frame: 0 };
   const tick = () => {
     let loudest = 0;
-    for (const analyser of meter.analysers) {
+    for (const analyser of meter.analysers.values()) {
       analyser.getFloatTimeDomainData(meter.samples);
       let sum = 0;
       for (const sample of meter.samples) sum += sample * sample;
@@ -122,13 +120,15 @@ export function startLevels() {
 }
 
 /** Add a stream to the meter. It is never connected to the speakers, so nothing plays twice. */
-export function measureLevel(stream) {
+export function measureLevel(name, stream) {
   if (!meter) return;
   try {
     const analyser = meter.context.createAnalyser();
     analyser.fftSize = meter.samples.length;
     meter.context.createMediaStreamSource(stream).connect(analyser);
-    meter.analysers.push(analyser);
+    // A reconnect brings a new remote stream: it replaces the old one's analyser.
+    meter.analysers.get(name)?.disconnect();
+    meter.analysers.set(name, analyser);
   } catch (error) {
     console.warn("Could not measure a voice level.", error);
   }

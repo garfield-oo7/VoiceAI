@@ -1,3 +1,5 @@
+import { currentCall } from "./live/transport.js";
+
 const VOICES = {
   marin: "Marin (warm)", cedar: "Cedar (deep)", alloy: "Alloy", ash: "Ash", ballad: "Ballad",
   coral: "Coral", echo: "Echo", sage: "Sage", shimmer: "Shimmer", verse: "Verse",
@@ -14,7 +16,18 @@ const voiceTier = document.querySelector("#voice-tier");
 const voiceBackdrop = voiceControl.querySelector(".voice-backdrop");
 const voiceOptions = document.querySelector("#voice-options");
 export const allowInterrupt = document.querySelector("#allow-interrupt");
+const voiceHint = document.querySelector("#voice-hint");
 const voiceSheet = matchMedia("(max-width: 699px)");
+
+/** The live call's reaction to a change, which app.js registers at boot, so settings never import the call. */
+const hooks = {};
+export function connectSettings({ changed }) {
+  Object.assign(hooks, { changed });
+}
+function changed() {
+  renderVoicePill();
+  hooks.changed?.();
+}
 
 try {
   allowInterrupt.checked = localStorage.getItem("sidekick.allowInterrupt") === "true";
@@ -37,7 +50,7 @@ function setupVoiceOptions(container, preference, options, fallback, display = (
       button.setAttribute("aria-pressed", "true");
       selected = value;
       try { localStorage.setItem(key, value); } catch {}
-      renderVoicePill();
+      changed();
     });
     container.append(button);
   }
@@ -55,13 +68,32 @@ export const selectedTalkMode = setupVoiceOptions(document.querySelector("#talk-
 }, "handsFree");
 allowInterrupt.addEventListener("change", () => {
   try { localStorage.setItem("sidekick.allowInterrupt", String(allowInterrupt.checked)); } catch {}
+  changed();
 });
-renderVoicePill();
 
-function renderVoicePill() {
-  voiceName.textContent = VOICES[selectedVoice()].split(" ")[0];
-  voiceTier.textContent = "· " + selectedTier();
+/** Every option a voice call is started (or reconnected) with, as selected now. */
+export function selectedOptions() {
+  return {
+    voice: selectedVoice(),
+    model: TIERS[selectedTier()],
+    language: selectedLanguage(),
+    speed: Number(selectedPace()),
+    mic: matchMedia("(pointer: coarse)").matches ? "near" : "far",
+    pushToTalk: selectedTalkMode() === "pushToTalk",
+    allowInterrupt: allowInterrupt.checked,
+  };
 }
+
+/** The pill shows the live call's voice and tier (what the session really runs), or the selection when no call is live. */
+export function renderVoicePill() {
+  const live = currentCall?.options;
+  const voice = live?.voice ?? selectedVoice();
+  const tier = live ? Object.keys(TIERS).find((name) => TIERS[name] === live.model) ?? selectedTier() : selectedTier();
+  voiceName.textContent = (VOICES[voice] ?? voice).split(" ")[0];
+  voiceTier.textContent = "· " + tier;
+  voiceHint.hidden = !currentCall?.relinkWanted;
+}
+renderVoicePill();
 
 function toggleVoiceMenu(open, restoreFocus = true) {
   if (open === !voiceMenu.hidden) return;

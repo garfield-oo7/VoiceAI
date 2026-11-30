@@ -1,7 +1,7 @@
 import { uploadLibraryImage } from "../library.js";
 import { API, CHAT_TURNS, stopTracks } from "../shared.js";
 import { camera, captureFrame, flashShutter } from "../camera.js";
-import { allowInterrupt, selectedLanguage, selectedPace, selectedTalkMode, selectedTier, selectedVoice, TIERS } from "../settings.js";
+import { renderVoicePill, selectedOptions } from "../settings.js";
 import { openConversation, recordTurn } from "../store.js";
 import { addTranscript, clearAnswerChips, removeLiveRow, renderHistory } from "../ui.js";
 import { finishSpeech, followSpeech, listenSpeech, renderSpeech, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
@@ -26,6 +26,9 @@ const SHORT_ANSWERS = new Set(["yes", "yeah", "yep", "no", "nope", "ok", "对", 
 /** How the voice interview's summary starts (the interview instructions ask for this phrase). */
 const BOOK_SUMMARY = /here['’]?s what i['’]?ll make/i;
 const VOICE_GREETING = 'Say one short greeting. In English, say "Hi! What would you like to talk about?"';
+/** Options a live session cannot change: a change reconnects at the next turn boundary. The rest apply at once. */
+const RELINK_OPTIONS = ["voice", "model", "pushToTalk"];
+const UPDATE_OPTIONS = ["speed", "language", "allowInterrupt"];
 /** Phases after which a turn never speaks again. */
 const FINISHED = new Set(["done", "dropped", "superseded"]);
 
@@ -217,11 +220,64 @@ function maybeRespond(call) {
   Object.assign(turn, { owes: false, phase: "thinking" });
 }
 
-/** After every transition: send what is owed, then redraw. */
+/** Nothing is being said, heard or answered: a reconnect here loses nothing. */
+function atBoundary(call) {
+  return call.link === "live" && !unfinished(call.turn) && !call.queue.length && !call.response && !call.output &&
+    !call.heard && !call.mic.held;
+}
+
+/** After every transition: send what is owed, reconnect for a settings change at a boundary, then redraw. */
 function step(call) {
   if (currentCall !== call) return;
   maybeRespond(call);
+  if (call.relinkWanted && atBoundary(call)) void relink(call);
   render(call);
+}
+
+/** Take on options the session now runs with: the pace B1's highlight follows, and the echo guard if audio is playing. */
+function adopt(call, options) {
+  const speed = call.options.speed;
+  Object.assign(call.options, options);
+  if (call.options.speed !== speed) {
+    call.pace.msPerWeight *= speed / call.options.speed;
+    call.pace.msPerToken = SPEECH_MS_PER_TOKEN / call.options.speed;
+  }
+  const guard = Boolean(call.output) && !call.options.allowInterrupt && !call.mic.ptt;
+  if (guard !== call.mic.echoGuard) {
+    clearTimeout(call.micResumeTimer);
+    call.mic.echoGuard = guard;
+    applyMic(call);
+  }
+  renderVoicePill();
+}
+
+/** A settings change during a call: pace, language and interrupt mode go out now; voice, model and mode reconnect. */
+export function applySettings() {
+  const call = currentCall;
+  if (!call) return;
+  const wanted = selectedOptions();
+  call.relinkWanted = RELINK_OPTIONS.some((key) => wanted[key] !== call.options[key]);
+  if (!call.relinkWanted && UPDATE_OPTIONS.some((key) => wanted[key] !== call.options[key])) void updateSession(call, wanted);
+  renderVoicePill();
+  step(call);
+}
+
+async function updateSession(call, wanted) {
+  const options = { ...wanted, voice: call.options.voice, model: call.options.model, pushToTalk: call.options.pushToTalk };
+  try {
+    const response = await fetch(API.sessionConfig, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(options),
+      signal: call.abort.signal,
+    });
+    // A server without this route (the public site build) keeps the session as it is; the pill keeps showing that.
+    if (!response.ok) return;
+    const { session } = await response.json();
+    if (call.link === "live" && send(call, { type: EVENT.updateSession, session })) call.updating = options;
+  } catch (error) {
+    if (!call.abort.signal.aborted) console.warn("Could not change the voice settings.", error);
+  }
 }
 
 async function runTools(call, turn, items) {
@@ -389,6 +445,13 @@ function handleEvent(call, event) {
         }
       }
       break;
+    case EVENT.sessionCreated:
+      adopt(call, { voice: event.session.audio?.output?.voice ?? call.options.voice, model: event.session.model ?? call.options.model });
+      break;
+    case EVENT.sessionUpdated:
+      if (call.updating) adopt(call, call.updating);
+      call.updating = null;
+      break;
     case EVENT.responseCreated: {
       const pending = call.response;
       const turnId = event.response.metadata?.turn;
@@ -457,15 +520,7 @@ export async function startCall() {
     return;
   }
 
-  const options = {
-    voice: selectedVoice(),
-    model: TIERS[selectedTier()],
-    language: selectedLanguage(),
-    speed: Number(selectedPace()),
-    mic: matchMedia("(pointer: coarse)").matches ? "near" : "far",
-    pushToTalk: selectedTalkMode() === "pushToTalk",
-    allowInterrupt: allowInterrupt.checked,
-  };
+  const options = selectedOptions();
   const call = {
     abort: new AbortController(),
     conversation: openConversation(),
@@ -473,6 +528,8 @@ export async function startCall() {
     link: "permission",
     mic: { ptt: options.pushToTalk, held: false, heldAt: 0, userMuted: false, echoGuard: false, guardedItems: new Set() },
     micStream: null,
+    peer: null,
+    channel: null,
     turn: null,
     heard: null,
     response: null,
@@ -482,6 +539,8 @@ export async function startCall() {
     queue: [],
     turnSeq: 1,
     creates: 0,
+    relinkWanted: false,
+    updating: null,
     lines: new Map(),
     speech: null,
     pace: { msPerWeight: 48 / options.speed, msPerToken: SPEECH_MS_PER_TOKEN / options.speed },
@@ -490,98 +549,134 @@ export async function startCall() {
   setCurrentCall(call);
   renderHistory();
   render(call);
+  renderVoicePill();
   playSpeaker(call);
   startLevels();
 
   try {
-    const micRequest = navigator.mediaDevices.getUserMedia({
+    const mic = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
-    const mic = await micRequest;
     if (currentCall !== call) {
       stopTracks(mic);
       return;
     }
     call.micStream = mic;
-    measureLevel(mic);
-    call.link = "connecting";
-    render(call);
+    measureLevel("mic", mic);
     void refreshSoundOutputs();
-    call.connectionTimer = setTimeout(() => {
-      if (currentCall === call) stopCall("Connection timed out. Tap Start to retry.", "error");
-    }, 25_000);
+    await connect(call, { greet: true });
+  } catch (error) {
+    if (currentCall === call) stopCall(error.message, "error");
+  }
+}
 
-    const { signal } = call.abort;
-    const session = await fetch(API.session, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(options),
-      signal,
-    });
-    const { value, error } = await session.json();
-    if (!session.ok || !value) throw new Error(error || "Could not start the voice session.");
-    if (currentCall !== call) return;
+/**
+ * Open a Realtime session for `call` on its mic: /session, the peer and its data channel. It runs again on a reconnect,
+ * so every handler checks that its peer is still the call's, and late events from an old session are ignored.
+ * `greet`: a new call, so an empty conversation gets a greeting and files attached before the call are shared.
+ */
+async function connect(call, { greet }) {
+  if (call.link !== "reconnecting") call.link = "connecting";
+  render(call);
+  clearTimeout(call.connectionTimer);
+  call.connectionTimer = setTimeout(() => {
+    if (currentCall === call) stopCall("Connection timed out. Tap Start to retry.", "error");
+  }, 25_000);
 
-    const peer = new RTCPeerConnection();
-    call.peer = peer;
-    peer.ontrack = ({ streams, track }) => {
-      if (currentCall !== call) return;
-      speaker.srcObject = streams[0] || new MediaStream([track]);
-      playSpeaker(call);
-      measureLevel(speaker.srcObject);
-    };
-    peer.onconnectionstatechange = () => {
-      if (currentCall !== call) return;
-      if (peer.connectionState === "failed" || peer.connectionState === "closed") {
-        stopCall("Voice connection lost. Tap Start to reconnect.", "error");
-      }
-    };
-    applyMic(call);
-    for (const track of mic.getAudioTracks()) peer.addTrack(track, mic);
+  const { signal } = call.abort;
+  const session = await fetch(API.session, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(call.options),
+    signal,
+  });
+  const { value, error } = await session.json();
+  if (!session.ok || !value) throw new Error(error || "Could not start the voice session.");
+  if (currentCall !== call) return;
 
-    const channel = peer.createDataChannel(API.channel);
-    call.channel = channel;
-    channel.onopen = () => {
-      if (currentCall !== call) return;
-      clearTimeout(call.connectionTimer);
-      call.link = "live";
-      for (const turn of call.conversation.turns.slice(-CHAT_TURNS)) sendVoiceContext(call, turn);
-      void sendInterview(call);
-      if (!call.conversation.turns.length) call.queue.push(newTurn(call, "greeting"));
-      hooks.shareWithCall(call.conversation);
+  const peer = new RTCPeerConnection();
+  const channel = peer.createDataChannel(API.channel);
+  Object.assign(call, { peer, channel });
+  const current = () => currentCall === call && call.peer === peer;
+  peer.ontrack = ({ streams, track }) => {
+    if (!current()) return;
+    speaker.srcObject = streams[0] || new MediaStream([track]);
+    playSpeaker(call);
+    measureLevel("remote", speaker.srcObject);
+  };
+  peer.onconnectionstatechange = () => {
+    if (!current()) return;
+    if (peer.connectionState === "failed" || peer.connectionState === "closed") {
+      stopCall("Voice connection lost. Tap Start to reconnect.", "error");
+    }
+  };
+  applyMic(call);
+  for (const track of call.micStream.getAudioTracks()) peer.addTrack(track, call.micStream);
+
+  channel.onopen = () => {
+    if (!current()) return;
+    clearTimeout(call.connectionTimer);
+    call.link = "live";
+    for (const turn of call.conversation.turns.slice(-CHAT_TURNS)) sendVoiceContext(call, turn);
+    void sendInterview(call);
+    if (greet && !call.conversation.turns.length) call.queue.push(newTurn(call, "greeting"));
+    if (greet) hooks.shareWithCall(call.conversation);
+    step(call);
+  };
+  channel.onclose = () => {
+    if (current()) stopCall("Voice connection closed. Tap Start to reconnect.", "error");
+  };
+  channel.onerror = () => {
+    if (current()) stopCall("Voice connection failed. Tap Start to reconnect.", "error");
+  };
+  channel.onmessage = ({ data }) => {
+    if (!current()) return;
+    try {
+      handleEvent(call, JSON.parse(data));
       step(call);
-    };
-    channel.onclose = () => {
-      if (currentCall === call) stopCall("Voice connection closed. Tap Start to reconnect.", "error");
-    };
-    channel.onerror = () => {
-      if (currentCall === call) stopCall("Voice connection failed. Tap Start to reconnect.", "error");
-    };
-    channel.onmessage = ({ data }) => {
-      if (currentCall !== call) return;
-      try {
-        handleEvent(call, JSON.parse(data));
-        step(call);
-      } catch (error) {
-        if (currentCall === call) setStatus("Could not handle a voice event. " + error.message, "error");
-        console.error("Could not handle a Realtime event.", error);
-      }
-    };
+    } catch (error) {
+      if (currentCall === call) setStatus("Could not handle a voice event. " + error.message, "error");
+      console.error("Could not handle a Realtime event.", error);
+    }
+  };
 
-    const offer = await peer.createOffer();
-    await peer.setLocalDescription(offer);
-    const answer = await fetch(API.calls, {
-      method: "POST",
-      body: offer.sdp,
-      headers: {
-        Authorization: "Bearer " + value,
-        "Content-Type": "application/sdp",
-      },
-      signal,
-    });
-    const sdp = await answer.text();
-    if (!answer.ok) throw new Error("OpenAI rejected the voice connection (" + answer.status + ").");
-    if (currentCall === call) await peer.setRemoteDescription({ type: "answer", sdp });
+  const offer = await peer.createOffer();
+  await peer.setLocalDescription(offer);
+  const answer = await fetch(API.calls, {
+    method: "POST",
+    body: offer.sdp,
+    headers: {
+      Authorization: "Bearer " + value,
+      "Content-Type": "application/sdp",
+    },
+    signal,
+  });
+  const sdp = await answer.text();
+  if (!answer.ok) throw new Error("OpenAI rejected the voice connection (" + answer.status + ").");
+  if (current()) await peer.setRemoteDescription({ type: "answer", sdp });
+}
+
+/**
+ * Reconnect the call on a new session with the options now selected, at a turn boundary: the conversation is replayed
+ * as text, the interview resent, and nothing greets. The turn history, captions and interview state carry over.
+ */
+async function relink(call) {
+  const { peer, channel } = call;
+  Object.assign(call, {
+    relinkWanted: false, link: "reconnecting", peer: null, channel: null, response: null, output: null, heard: null,
+    updating: null, items: new Map(), options: selectedOptions(),
+  });
+  channel?.close();
+  peer?.close();
+  clearTimeout(call.micResumeTimer);
+  finishSpeech(call);
+  Object.assign(call.mic, { ptt: call.options.pushToTalk, held: false, echoGuard: false, guardedItems: new Set() });
+  if (call.mic.ptt) call.mic.userMuted = false;
+  call.pace = { msPerWeight: 48 / call.options.speed, msPerToken: SPEECH_MS_PER_TOKEN / call.options.speed };
+  speaker.muted = false;
+  renderVoicePill();
+  try {
+    await connect(call, { greet: false });
   } catch (error) {
     if (currentCall === call) stopCall(error.message, "error");
   }

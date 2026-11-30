@@ -137,6 +137,11 @@ const app = express();
 const port = Number(process.env.PORT || 3000);
 let latestFrame = null;
 
+/** The live session's instructions: the server is their only composer, at the start and on a mid-call update. */
+function voiceInstructions(options) {
+  return INSTRUCTIONS + VOICE_INSTRUCTIONS + pacingInstructions + options.languageInstruction;
+}
+
 async function mintClientSecret(model, apiKey, options) {
   const response = await fetch(CLIENT_SECRETS_URL, {
     method: "POST",
@@ -148,7 +153,7 @@ async function mintClientSecret(model, apiKey, options) {
       session: {
         type: "realtime",
         model,
-        instructions: INSTRUCTIONS + VOICE_INSTRUCTIONS + pacingInstructions + options.languageInstruction,
+        instructions: voiceInstructions(options),
         output_modalities: ["audio"],
         audio: realtimeAudio(options),
         tools: TOOLS,
@@ -193,6 +198,18 @@ app.post("/session", express.json(), async (req, res) => {
     console.error("Realtime client secret request failed.", error.name);
   }
   res.status(502).json({ error: "Could not start an OpenAI Realtime session" });
+});
+
+/**
+ * The session.update for a live call whose pace, language or interrupt mode changed. A session cannot change its voice
+ * once it has spoken, or its model at all, so neither is sent; those changes reconnect instead.
+ */
+app.post("/session/config", express.json(), (req, res) => {
+  const options = realtimeOptions(req.body, process.env.OPENAI_REALTIME_MODEL);
+  const audio = realtimeAudio(options);
+  delete audio.output.voice;
+  res.set("Cache-Control", "no-store");
+  res.json({ session: { type: "realtime", instructions: voiceInstructions(options), audio } });
 });
 
 async function getWeather(area) {
