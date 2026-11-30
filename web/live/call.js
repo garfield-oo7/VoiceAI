@@ -5,7 +5,7 @@ import { allowInterrupt, selectedLanguage, selectedPace, selectedTalkMode, selec
 import { openConversation, recordTurn } from "../store.js";
 import { addTranscript, clearAnswerChips, renderHistory } from "../ui.js";
 import { finishSpeech, followSpeech, listenSpeech, renderSpeech, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
-import { render, setCallActive, setStatus } from "./stage.js";
+import { measureLevel, render, setCallActive, setStatus, startLevels, stopLevels } from "./stage.js";
 import { runTool } from "./tools.js";
 import {
   audioUnlock, currentCall, EVENT, ITEM, playSpeaker, refreshSoundOutputs, send, sendConversationItem, setCurrentCall,
@@ -383,6 +383,7 @@ export function stopCall(message = "Stopped", state = "idle") {
   call.channel?.close();
   call.peer?.close();
   stopTracks(call.micStream);
+  stopLevels();
   speaker.pause();
   speaker.srcObject = null;
   audioUnlock.hidden = true;
@@ -432,6 +433,7 @@ export async function startCall() {
   setCallActive(true);
   render(call);
   playSpeaker(call);
+  startLevels();
 
   try {
     const micRequest = navigator.mediaDevices.getUserMedia({
@@ -443,6 +445,7 @@ export async function startCall() {
       return;
     }
     call.micStream = mic;
+    measureLevel(mic);
     call.link = "connecting";
     render(call);
     void refreshSoundOutputs();
@@ -466,6 +469,7 @@ export async function startCall() {
     peer.ontrack = ({ streams, track }) => {
       if (currentCall !== call) return;
       speaker.srcObject = streams[0] || new MediaStream([track]);
+      measureLevel(speaker.srcObject);
       playSpeaker(call);
     };
     peer.onconnectionstatechange = () => {

@@ -55,6 +55,52 @@ export function setStatus(message, state = "live") {
   render(currentCall);
 }
 
+/** The orb's loudness meter: one AnalyserNode per stream (the mic and Sidekick's voice), read each frame. */
+let meter = null;
+
+/** Start the meter in the start tap, so the AudioContext is allowed to run. */
+export function startLevels() {
+  stopLevels();
+  const context = new AudioContext();
+  void context.resume();
+  meter = { context, analysers: [], samples: new Float32Array(1024), level: 0, shown: 0, frame: 0 };
+  const tick = () => {
+    let loudest = 0;
+    for (const analyser of meter.analysers) {
+      analyser.getFloatTimeDomainData(meter.samples);
+      let sum = 0;
+      for (const sample of meter.samples) sum += sample * sample;
+      loudest = Math.max(loudest, Math.sqrt(sum / meter.samples.length));
+    }
+    // -60 dB (silence) to -10 dB (loud speech) maps to 0 to 1; it rises at once and falls over a few frames.
+    const level = Math.min(1, Math.max(0, (20 * Math.log10(loudest || 1e-9) + 60) / 50));
+    meter.level = Math.max(level, meter.level * 0.85);
+    if (Math.abs(meter.level - meter.shown) > 0.004) {
+      meter.shown = meter.level;
+      voiceOrb?.style.setProperty("--level", meter.level.toFixed(3));
+    }
+    meter.frame = requestAnimationFrame(tick);
+  };
+  meter.frame = requestAnimationFrame(tick);
+}
+
+/** Add a stream to the meter. It is never connected to the speakers, so nothing plays twice. */
+export function measureLevel(stream) {
+  if (!meter) return;
+  const analyser = meter.context.createAnalyser();
+  analyser.fftSize = meter.samples.length;
+  meter.context.createMediaStreamSource(stream).connect(analyser);
+  meter.analysers.push(analyser);
+}
+
+export function stopLevels() {
+  if (!meter) return;
+  cancelAnimationFrame(meter.frame);
+  void meter.context.close();
+  meter = null;
+  voiceOrb?.style.setProperty("--level", "0");
+}
+
 export function setCallActive(active) {
   const hold = active && currentCall.mic.ptt;
   const label = hold ? "Hold to talk" : active ? "Stop voice" : "Start voice";
@@ -81,17 +127,24 @@ callButton.addEventListener("pointerup", (event) => {
   if (callButton.hasPointerCapture(event.pointerId)) hooks.endTalking(true);
 });
 callButton.addEventListener("lostpointercapture", () => hooks.endTalking(false));
+/** Space on #call holds to talk; only that hold ends when #call loses focus (pressing the orb moves focus too). */
+let spaceHeld = false;
 callButton.addEventListener("keydown", (event) => {
   if (event.key !== " " || !currentCall?.mic.ptt) return;
   event.preventDefault();
-  if (!event.repeat) hooks.beginTalking();
+  if (!event.repeat && hooks.beginTalking()) spaceHeld = true;
 });
 callButton.addEventListener("keyup", (event) => {
   if (event.key !== " " || !currentCall?.mic.ptt) return;
   event.preventDefault();
+  spaceHeld = false;
   hooks.endTalking(true);
 });
-callButton.addEventListener("blur", () => hooks.endTalking(false));
+callButton.addEventListener("blur", () => {
+  if (!spaceHeld) return;
+  spaceHeld = false;
+  hooks.endTalking(false);
+});
 window.addEventListener("blur", () => hooks.endTalking(false));
 
 voiceOrb?.addEventListener("click", () => {
@@ -109,3 +162,5 @@ voiceOrb?.addEventListener("lostpointercapture", () => hooks.endTalking(false));
 audioUnlock.addEventListener("click", () => {
   if (currentCall) playSpeaker(currentCall);
 });
+// Draw the idle state at load, so data-voice-state is always set.
+render(null);
