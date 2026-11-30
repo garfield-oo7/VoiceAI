@@ -6,7 +6,7 @@ import { UPLOAD_TYPES, assetFiles, ingest } from "./book/ingest.js";
 import { initialSteps, isRunning, start } from "./book/job.js";
 import { isReelRunning, startReel } from "./book/reel.js";
 import { BOOK_ID, bookDir, createBook, getJob, publicStatus, update } from "./book/store.js";
-import { GUEST_LIMITS, spend, track } from "./guests.js";
+import { GUEST_LIMITS, begin, spend, within } from "./guests.js";
 
 const UPLOAD_LIMIT = "200mb";
 const MESSAGE_LENGTH = 2000;
@@ -49,7 +49,7 @@ function uploadMeta(req) {
 }
 
 router.post("/", async (req, res) => {
-  const { id } = await createBook(req.principal);
+  const { id } = await within(req.principal, () => createBook(req.principal));
   res.status(201).json({ id });
 });
 
@@ -62,7 +62,10 @@ router.get("/:id", withBook, (req, res) => {
   res.set("Cache-Control", "no-store").json(publicStatus(req.job));
 });
 
-/** Read the upload headers, and charge a guest for the upload before its bytes are read. */
+/**
+ * Read the upload headers, and charge a guest for the upload before its bytes are read. The body is read as sent
+ * (never inflated), so its Content-Length is its size on disk.
+ */
 function readUploadMeta(req, _res, next) {
   req.meta = uploadMeta(req);
   if (req.principal.kind === "guest") {
@@ -76,20 +79,25 @@ function readUploadMeta(req, _res, next) {
   next();
 }
 
-router.post("/:id/assets", withBook, draftOnly, readUploadMeta, express.raw({ type: () => true, limit: UPLOAD_LIMIT }), async (req, res) => {
+const readUpload = express.raw({ type: () => true, limit: UPLOAD_LIMIT, inflate: false });
+
+router.post("/:id/assets", withBook, draftOnly, readUploadMeta, readUpload, async (req, res) => {
   if (!Buffer.isBuffer(req.body) || !req.body.length) throw badRequest("The upload is empty.");
   const { id } = req.job;
-  const assetId = await update(id, (job) => `a${job.nextAsset++}`);
-  let asset;
-  try {
-    asset = await ingest(path.join(bookDir(id), "assets"), assetId, req.body, req.meta, req.principal.env);
-  } catch (error) {
-    console.error(`Book ${id} could not store ${assetId}.`, error.message);
-    throw badRequest("Could not read that file.", 422);
-  }
-  await update(id, (job) => {
-    job.assets.push(asset);
-    job.assets.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
+  const assetId = await within(req.principal, async () => {
+    const assetId = await update(id, (job) => `a${job.nextAsset++}`);
+    let asset;
+    try {
+      asset = await ingest(path.join(bookDir(id), "assets"), assetId, req.body, req.meta, req.principal.env);
+    } catch (error) {
+      console.error(`Book ${id} could not store ${assetId}.`, error.message);
+      throw badRequest("Could not read that file.", 422);
+    }
+    await update(id, (job) => {
+      job.assets.push(asset);
+      job.assets.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
+    });
+    return assetId;
   });
   // A chip removed after its bytes arrived drops the connection; its asset must not stay in the book. Checked after
   // the write, with no await before the reply, so a drop at any point up to here is rolled back.
@@ -105,23 +113,26 @@ router.post("/:id/look", withBook, draftOnly, express.json({ limit: "16kb" }), a
   if (message !== undefined && (typeof message !== "string" || message.length > MESSAGE_LENGTH)) {
     throw badRequest(`The message must be text of at most ${MESSAGE_LENGTH} characters.`);
   }
-  const dir = path.join(bookDir(req.job.id), "assets");
-  let seen;
-  let result;
-  const gone = () => seen.some((id) => !req.job.assets.some((asset) => asset.id === id));
-  // An upload removed while the look ran must not stay in it (or break it), so look again without it.
-  do {
-    if (!req.job.assets.length) throw badRequest("Upload a photo, video or story first.");
-    seen = req.job.assets.map(({ id }) => id);
-    try {
-      result = await look(req.job, dir, message?.trim(), req.principal.env);
-    } catch (error) {
-      if (gone()) continue;
-      console.error(`Book ${req.job.id} look failed.`, error.message);
-      throw badRequest(error.name === "TimeoutError" ? "Taking a look took too long. Try again." : "Could not look at the uploads right now.", 502);
-    }
-  } while (gone());
-  await update(req.job.id, (job) => Object.assign(job, { look: result, lookAssets: seen }));
+  const result = await within(req.principal, async () => {
+    const dir = path.join(bookDir(req.job.id), "assets");
+    let seen;
+    let result;
+    const gone = () => seen.some((id) => !req.job.assets.some((asset) => asset.id === id));
+    // An upload removed while the look ran must not stay in it (or break it), so look again without it.
+    do {
+      if (!req.job.assets.length) throw badRequest("Upload a photo, video or story first.");
+      seen = req.job.assets.map(({ id }) => id);
+      try {
+        result = await look(req.job, dir, message?.trim(), req.principal.env);
+      } catch (error) {
+        if (gone()) continue;
+        console.error(`Book ${req.job.id} look failed.`, error.message);
+        throw badRequest(error.name === "TimeoutError" ? "Taking a look took too long. Try again." : "Could not look at the uploads right now.", 502);
+      }
+    } while (gone());
+    await update(req.job.id, (job) => Object.assign(job, { look: result, lookAssets: seen }));
+    return result;
+  });
   res.json({ look: result });
 });
 
@@ -151,7 +162,8 @@ router.delete("/:id/assets/:assetId", withBook, async (req, res) => {
 
 /**
  * Start (or resume) making `principal`'s book from a confirmed brief, on their keys. Idempotent. Throws a 4xx error for
- * bad input or a guest over their budget, who is charged a book for each new plan (a draft or a changed brief).
+ * bad input or a guest over their budget, who is charged a book for each new plan (a draft or a changed brief). A
+ * guest's run, a retry included, holds one of the server's job slots from before the save until it settles.
  */
 export async function makeBook(id, value, principal) {
   const job = await getJob(id, principal);
@@ -161,13 +173,19 @@ export async function makeBook(id, value, principal) {
   if (job.status === "making" && isRunning(job.id)) return "making";
   if (!job.assets.length && !brief.story) throw badRequest("Upload a photo, video or story first.");
   const fresh = job.status === "draft" || JSON.stringify(job.brief) !== JSON.stringify(brief);
-  if (fresh) spend(principal, "books");
-  await update(job.id, (saved) => {
-    if (fresh) Object.assign(saved, { brief, research: null, book: null, steps: initialSteps(brief) });
-    for (const item of saved.steps) if (item.state === "failed") item.state = "pending";
-    Object.assign(saved, { status: "making", error: null, reel: null });
-  });
-  void track(principal, (signal) => start(job.id, { env: principal.env, signal }));
+  const run = begin(principal, { job: true });
+  try {
+    if (fresh) spend(principal, "books");
+    await update(job.id, (saved) => {
+      if (fresh) Object.assign(saved, { brief, research: null, book: null, steps: initialSteps(brief) });
+      for (const item of saved.steps) if (item.state === "failed") item.state = "pending";
+      Object.assign(saved, { status: "making", error: null, reel: null });
+    });
+  } catch (error) {
+    run.end();
+    throw error;
+  }
+  void run.end(start(job.id, { env: principal.env, signal: run.signal }));
   return "making";
 }
 
@@ -180,7 +198,10 @@ router.post("/:id/make", express.json({ limit: "64kb" }), async (req, res) => {
 router.post("/:id/reel", withBook, (req, res) => {
   const { job } = req;
   if (job.status !== "ready" || !job.book?.pages?.length) throw badRequest("The book has to be finished first.", 409);
-  if (job.reel?.status !== "ready" && !isReelRunning(job.id)) void track(req.principal, (signal) => startReel(job.id, signal));
+  if (job.reel?.status !== "ready" && !isReelRunning(job.id)) {
+    const run = begin(req.principal, { job: true });
+    void run.end(startReel(job.id, run.signal));
+  }
   res.status(job.reel?.status === "ready" ? 200 : 202).json({ status: job.reel?.status === "ready" ? "ready" : "making" });
 });
 
@@ -199,7 +220,7 @@ router.use((error, _req, res, next) => {
   if (error.type === "entity.parse.failed") return res.status(400).json({ error: "The request body must be JSON." });
   const status = error.status ?? 500;
   if (status >= 500 && status !== 502) console.error("Books request failed.", error);
-  res.status(status).json({ error: status === 500 ? "Server error" : error.message });
+  res.status(status).json({ error: status === 500 ? "Server error" : error.message, code: status < 500 ? error.code : undefined });
 });
 
 export default router;

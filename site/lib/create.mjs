@@ -83,7 +83,7 @@ async function generateText(apiKey, name, images, instructions, prompt, properti
         },
       },
     }),
-    signal: AbortSignal.timeout(quality.timeout),
+    signal: AbortSignal.any([AbortSignal.timeout(quality.timeout), ...(env.signal ? [env.signal] : [])]),
   });
   if (!response.ok) {
     await response.body?.cancel();
@@ -288,7 +288,7 @@ async function narrate(body, env) {
         method: "POST",
         headers: { "xi-api-key": apiKey, "Content-Type": "application/json", Accept: "audio/mpeg" },
         body: JSON.stringify({ text, model_id: env.ELEVENLABS_MODEL?.trim() || "eleven_multilingual_v2" }),
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.any([AbortSignal.timeout(60_000), ...(env.signal ? [env.signal] : [])]),
       },
     );
     if (!response.ok) {

@@ -1,7 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import dotenv from "dotenv";
 import express, { Router } from "express";
-import { findGuest, leaving, openGuest, touch, wipe } from "./guests.js";
+import { findGuest, leaving, signIn, touch, wipe } from "./guests.js";
 
 // The only file that reads process.env (bar PORT and SIDEKICK_TRIP_DIR). Everything that spends a key gets it from the
 // request's principal as `env`, with no default, so a path that forgets to pass one throws instead of spending the
@@ -33,6 +33,9 @@ const TRIES = 5;
 const TRY_WINDOW_MS = 10 * 60_000;
 /** Failed passcode tries per address: { count, resetAt }. */
 const tries = new Map();
+/** Guest sign-ins per address, failed or not: { count, resetAt }. Each one asks OpenAI about a key. */
+const GUEST_SIGN_INS = 10;
+const guestTries = new Map();
 
 if (!PASSCODE) console.warn("OWNER_PASSCODE is not set, so nobody can sign in as the owner.");
 if (!FRAME_TOKEN) console.warn("XIAO_TOKEN is not set, so the XIAO camera cannot post frames.");
@@ -91,11 +94,22 @@ export function guard(req, res, next) {
 /** A key travels only over HTTPS (the tunnel says so in X-Forwarded-Proto) or to this machine. */
 const keyAllowed = (req) => req.secure || LOCAL_HOSTS.has(req.hostname);
 
-function guestPrincipal(session, key) {
+/** The guest's env: this request's key, and the session's signal, which stops every provider call when it closes. */
+export function guestPrincipal(session, key) {
   return {
     kind: "guest", id: session.id, session,
-    env: Object.freeze(key ? { ...GUEST_ENV, OPENAI_API_KEY: key } : GUEST_ENV),
+    env: Object.freeze({ ...GUEST_ENV, ...(key && { OPENAI_API_KEY: key }), signal: session.controller.signal }),
   };
+}
+
+/** Count one try from `req`'s address in `map`; true when it is over `max` for the window (and Retry-After is set). */
+function overLimit(map, req, res, max) {
+  const now = Date.now();
+  let entry = map.get(req.ip);
+  if (!entry || entry.resetAt <= now) map.set(req.ip, entry = { count: 0, resetAt: now + TRY_WINDOW_MS });
+  if (entry.count < max) return false;
+  res.set("Retry-After", String(Math.ceil((entry.resetAt - now) / 1000)));
+  return true;
 }
 
 /**
@@ -161,10 +175,17 @@ async function keyWorks(key) {
   return true;
 }
 
-/** Start a guest session on the caller's own OpenAI key, or carry on the one this tab's cookie already names. */
+/**
+ * Start a guest session on the caller's own OpenAI key, or carry on the one this browser's cookie names when it is on
+ * the same key. A different key on this browser is a different person: the old session is wiped.
+ */
 authRouter.post("/guest", express.json({ limit: "1kb" }), async (req, res) => {
   res.set("Cache-Control", "no-store");
   if (!keyAllowed(req)) return res.status(400).json({ error: "Open Sidekick over https to use your own key." });
+  if (overLimit(guestTries, req, res, GUEST_SIGN_INS)) {
+    return res.status(429).json({ error: "Too many sign-ins. Wait ten minutes, then try again." });
+  }
+  guestTries.get(req.ip).count++;
   const key = req.body?.key;
   if (typeof key !== "string" || !/^\S{20,300}$/.test(key.trim())) {
     return res.status(400).json({ error: "Paste an OpenAI API key. It starts with sk-.", code: "key_rejected" });
@@ -177,15 +198,15 @@ authRouter.post("/guest", express.json({ limit: "1kb" }), async (req, res) => {
     console.error("Guest key check failed.", error.name);
     return res.status(502).json({ error: "Couldn't reach OpenAI to check the key. Try again." });
   }
-  if (req.principal?.kind === "guest") return res.json({ kind: "guest" });
   let session;
   try {
-    session = openGuest(key.trim());
+    session = await signIn(req.principal?.kind === "guest" ? req.principal.session : null, key.trim());
   } catch (error) {
     return res.status(error.status ?? 500).json({ error: error.message });
   }
   // A session cookie: the browser drops it when it closes, and the server wipes the session when the tab leaves.
   res.cookie(GUEST_COOKIE, session.token, { httpOnly: true, sameSite: "lax", secure: req.secure, path: "/" });
+  res.clearCookie(OWNER_COOKIE, { path: "/" });
   res.json({ kind: "guest" });
 });
 
@@ -211,16 +232,10 @@ authRouter.post("/signout", async (req, res) => {
 authRouter.post("/owner", express.json({ limit: "1kb" }), (req, res) => {
   res.set("Cache-Control", "no-store");
   if (!PASSCODE) return res.status(503).json({ error: "Owner sign-in is not set up on this server." });
-  const now = Date.now();
-  let entry = tries.get(req.ip);
-  if (!entry || entry.resetAt <= now) tries.set(req.ip, entry = { count: 0, resetAt: now + TRY_WINDOW_MS });
-  if (entry.count >= TRIES) {
-    res.set("Retry-After", String(Math.ceil((entry.resetAt - now) / 1000)));
-    return res.status(429).json({ error: "Too many tries. Wait ten minutes, then try again." });
-  }
+  if (overLimit(tries, req, res, TRIES)) return res.status(429).json({ error: "Too many tries. Wait ten minutes, then try again." });
   const passcode = req.body?.passcode;
   if (typeof passcode !== "string" || !same(passcode.trim(), PASSCODE)) {
-    entry.count++;
+    tries.get(req.ip).count++;
     return res.status(401).json({ error: "That passcode is not right.", code: "wrong_passcode" });
   }
   tries.delete(req.ip);

@@ -101,8 +101,13 @@ async function transcribe(wav, env) {
   form.set("tag_audio_events", "true");
   form.set("timestamps_granularity", "word");
   form.set("file", new Blob([wav], { type: "audio/wav" }), "audio.wav");
+  // Sent as bytes, not a streamed FormData: Node 26's fetch crashes the process (ERR_INVALID_STATE, uncaught) when a
+  // FormData request starts on a signal that is already aborted, as a closed guest session's is.
+  const packed = new Response(form);
+  const bytes = Buffer.from(await packed.arrayBuffer());
   const response = await elevenLabsSlot(() => fetch(STT_URL, {
-    method: "POST", headers: { "xi-api-key": apiKey }, body: form, signal: AbortSignal.timeout(180_000),
+    method: "POST", headers: { "xi-api-key": apiKey, "Content-Type": packed.headers.get("Content-Type") }, body: bytes,
+    signal: AbortSignal.any([AbortSignal.timeout(180_000), ...(env.signal ? [env.signal] : [])]),
   }));
   if (!response.ok) {
     await response.body?.cancel();
@@ -156,6 +161,7 @@ async function ingestVideo(dir, id, bytes, { ext }, env) {
   await writeFile(source, bytes);
   const { duration, hasAudio } = await probe(source);
   let transcript = null;
+  env.signal?.throwIfAborted();
   if (hasAudio) {
     try {
       transcript = await transcribe(await run(FFMPEG, ["-v", "error", "-i", source, "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", "pipe:1"]), env);
@@ -166,6 +172,7 @@ async function ingestVideo(dir, id, bytes, { ext }, env) {
   const times = frameTimes(duration, transcript?.words ?? []);
   const frames = [];
   for (const [i, seek] of times.entries()) {
+    env.signal?.throwIfAborted();
     const frame = `${id}f${i + 1}`;
     await writeJpegs(source, path.join(dir, frame), { seek });
     frames.push(frame);

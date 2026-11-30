@@ -4,14 +4,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { requirePrincipal } from "./auth.js";
 import { guestDir } from "./book/store.js";
+import { spend, within } from "./guests.js";
 import {
   LIBRARY_BODY_LIMIT, LIBRARY_ID, LIBRARY_PAGE_SIZE, libraryPage, parseLibraryCursor, parseLibraryUpload,
 } from "../site/lib/library.mjs";
 
 /**
  * The shared Library: what the owner shared, open to anyone. A guest's shares go to their own folder instead, seen
- * only by that guest (with the shared ones) and wiped with their session.
- */
+ * only by that guest (with the shared ones) and wiped with their session. */
 const PUBLIC = fileURLToPath(new URL("../data/library/", import.meta.url));
 const library = express.Router();
 let pendingWrite = Promise.resolve();
@@ -53,10 +53,14 @@ library.post("/", requirePrincipal, express.json({ limit: LIBRARY_BODY_LIMIT }),
   const upload = parseLibraryUpload(req.body);
   if (!upload.record) return res.status(upload.status).json({ error: upload.error });
   const directory = directoryOf(req.principal);
-  const write = pendingWrite.then(() => storeImage(directory, upload.record, upload.bytes));
-  pendingWrite = write.catch(() => {});
-  await write;
-  res.status(201).json({ id: upload.record.id });
+  const { record } = upload;
+  await within(req.principal, () => {
+    spend(req.principal, "uploadBytes", upload.bytes.length);
+    const write = pendingWrite.then(() => storeImage(directory, record, upload.bytes));
+    pendingWrite = write.catch(() => {});
+    return write;
+  });
+  res.status(201).json({ id: record.id });
 });
 
 library.get("/", async (req, res) => {
@@ -85,6 +89,7 @@ library.get("/:id.jpg", async (req, res) => {
 
 library.use((error, _req, res, next) => {
   if (error.type === "entity.too.large") return res.status(413).json({ error: "JPEG must be at most 1 MB." });
+  if (error.code === "session_gone" || error.status === 429) return res.status(error.status).json({ error: error.message, code: error.code });
   next(error);
 });
 

@@ -7,6 +7,7 @@ import library from "./library.js";
 import createRouter from "./create.js";
 import lookupRouter, { WEB_SEARCH_TOOL, readOutput } from "./lookup.js";
 import booksRouter, { makeBook } from "./books.js";
+import { stillOpen } from "./guests.js";
 import { BRIEF_SCHEMA } from "./book/brief.js";
 import { CONTENT_RULE } from "./book/openai.js";
 import { getJob } from "./book/store.js";
@@ -161,7 +162,7 @@ function voiceInstructions(options) {
   return INSTRUCTIONS + VOICE_INSTRUCTIONS + pacingInstructions + options.languageInstruction;
 }
 
-async function mintClientSecret(model, apiKey, options) {
+async function mintClientSecret(model, apiKey, options, env) {
   const response = await fetch(CLIENT_SECRETS_URL, {
     method: "POST",
     headers: {
@@ -179,7 +180,7 @@ async function mintClientSecret(model, apiKey, options) {
         tool_choice: "auto",
       },
     }),
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.any([AbortSignal.timeout(12_000), ...(env.signal ? [env.signal] : [])]),
   });
   return { ok: response.ok, status: response.status, body: await response.json() };
 }
@@ -199,7 +200,7 @@ function keyRejected(res) {
   res.status(401).json({ error: "OpenAI didn't accept your key. Sign in again with a working key.", code: "key_rejected" });
 }
 
-app.post("/session", express.json(), async (req, res) => {
+app.post("/session", express.json(), stillOpen, async (req, res) => {
   res.set("Cache-Control", "no-store");
   const { env } = req.principal;
   const apiKey = env.OPENAI_API_KEY?.trim();
@@ -210,10 +211,10 @@ app.post("/session", express.json(), async (req, res) => {
   const options = realtimeOptions(req.body, env.OPENAI_REALTIME_MODEL);
   let { model } = options;
   try {
-    let result = await mintClientSecret(model, apiKey, options);
+    let result = await mintClientSecret(model, apiKey, options, env);
     if (!result.ok && model !== FALLBACK_MODEL && rejectedModel(result)) {
       model = FALLBACK_MODEL;
-      result = await mintClientSecret(model, apiKey, options);
+      result = await mintClientSecret(model, apiKey, options, env);
     }
     if (result.ok && typeof result.body.value === "string" && result.body.value) {
       // Seconds the secret stays usable, on the server's clock, so a page can mint one before the user taps Start.
@@ -304,7 +305,7 @@ app.get("/api/chat/interview/:id", async (req, res) => {
   res.set("Cache-Control", "no-store").json({ instructions: interviewInstructions(interview.look, { voice: true }) });
 });
 
-app.post("/api/chat", express.json({ limit: "2mb" }), async (req, res) => {
+app.post("/api/chat", express.json({ limit: "2mb" }), stillOpen, async (req, res) => {
   res.set("Cache-Control", "no-store");
   const { turns, image, language, book } = req.body ?? {};
   if (!Array.isArray(turns) || !turns.length || turns.length > CHAT_TURNS ||
@@ -342,7 +343,7 @@ app.post("/api/chat", express.json({ limit: "2mb" }), async (req, res) => {
   res.once("close", () => {
     if (!res.writableEnded) disconnect.abort();
   });
-  const signal = AbortSignal.any([disconnect.signal, AbortSignal.timeout(60_000)]);
+  const signal = AbortSignal.any([disconnect.signal, AbortSignal.timeout(60_000), ...(env.signal ? [env.signal] : [])]);
   let model = env.OPENAI_TEXT_MODEL?.trim() || TEXT_MODEL;
   try {
     let result;
@@ -415,7 +416,7 @@ app.get("/frame/status", ownerOnly, (_req, res) => {
 
 app.use("/api/lookup", lookupRouter);
 app.use("/api/books", booksRouter);
-app.use("/api/create", express.json({ limit: CREATE_JSON_LIMIT }), createRouter);
+app.use("/api/create", express.json({ limit: CREATE_JSON_LIMIT }), stillOpen, createRouter);
 
 // Scrapbook sync: every saved memory lands in TRIP_DIR as a JPEG plus an entry in
 // trip_log.json, ready for the ElevenLabs recap pipeline (travel-recap/recap.py).
@@ -490,6 +491,7 @@ app.use((error, req, res, next) => {
     return res.status(413).json({ error: req.path === "/api/chat" ? "Chat request is too large." : "JPEG must be at most 5 MB" });
   }
   const status = error.status ?? 500;
+  if (error.code === "session_gone") return res.set("Cache-Control", "no-store").status(401).json({ error: error.message, code: error.code });
   res.status(status).json({ error: status < 500 ? "Invalid request" : "Server error" });
 });
 

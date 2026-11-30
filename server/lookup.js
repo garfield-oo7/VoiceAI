@@ -1,4 +1,5 @@
 import express, { Router } from "express";
+import { stillOpen } from "./guests.js";
 
 const RESPONSES_URL = "https://api.openai.com/v1/responses";
 const LOOKUP_MODEL = "gpt-6-luna";
@@ -106,7 +107,7 @@ export async function lookup(query, context, { env, signal, mode = "research" })
 
 const router = Router();
 
-router.post("/", express.json({ limit: "16kb" }), async (req, res) => {
+router.post("/", express.json({ limit: "16kb" }), stillOpen, async (req, res) => {
   res.set("Cache-Control", "no-store");
   const { query, context } = req.body ?? {};
   if (typeof query !== "string" || !query.trim() || query.length > QUERY_LENGTH) {
