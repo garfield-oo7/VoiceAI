@@ -640,7 +640,8 @@ export function stopCall(message = "Stopped", state = "idle", { retry = false } 
 
 /** With no call live, mint the next call's session ahead for the options selected now, so Start skips that wait. */
 export function warmCall() {
-  if (!currentCall && !demo && navigator.mediaDevices?.getUserMedia && window.RTCPeerConnection) warmSession(selectedOptions());
+  if (currentCall || demo || document.visibilityState !== "visible") return;
+  if (navigator.mediaDevices?.getUserMedia && window.RTCPeerConnection) warmSession(selectedOptions());
 }
 
 /** A call that could not start or went on failing: say why in plain words, with Retry. */
@@ -694,18 +695,8 @@ export async function startCall() {
   startLevels();
 
   // The mic is asked for while the session connects; the call goes live when both are in.
-  const mic = openMic().then((stream) => {
-    if (currentCall !== call) {
-      stopTracks(stream);
-      throw new DOMException("The call ended", "AbortError");
-    }
-    call.micStream = stream;
-    measureLevel("mic", stream);
-    void refreshSoundOutputs();
-    return stream;
-  });
   try {
-    await connect(call, { greet: true, mic });
+    await connect(call, { greet: true, mic: callMic(call) });
   } catch (error) {
     failCall(call, error);
   }
@@ -737,7 +728,7 @@ async function connect(call, { greet, mic, fresh = false }) {
       playSpeaker(call);
       measureLevel("remote", speaker.srcObject);
     },
-    onLost: () => stopCall("Voice connection lost. Tap Start to reconnect.", "error"),
+    onLost: () => linkLost(call),
   });
   const { peer, sender } = call;
   const attached = mic.then(async (stream) => {
@@ -756,6 +747,8 @@ async function connect(call, { greet, mic, fresh = false }) {
     clearTimeout(asking);
   }
   if (currentCall !== call || call.peer !== peer) return;
+  // Lost while the mic was still coming: this attempt failed (a reconnect tries again).
+  if (call.channel.readyState !== "open") throw new Error("The voice connection closed while connecting");
   call.link = "live";
   reconcileSettings(call);
   for (const turn of call.conversation.turns.slice(-CHAT_TURNS)) sendVoiceContext(call, turn);
@@ -779,29 +772,139 @@ function receive(call, data) {
 }
 
 /**
- * Reconnect the call on a new session with the options now selected, at a turn boundary: the conversation is replayed
- * as text, the interview resent, and nothing greets. The turn history, captions and interview state carry over.
+ * The call's mic: the one it has while its track is live, else a new one (after the track ended, or a suspend).
+ * A track that ends mid-call (unplugged, taken by the system) reconnects with a new one.
  */
-async function relink(call) {
+function callMic(call) {
+  const live = call.micStream?.getAudioTracks().some(({ readyState }) => readyState === "live");
+  if (live) return Promise.resolve(call.micStream);
+  stopTracks(call.micStream);
+  call.micStream = null;
+  return openMic().then((stream) => {
+    if (currentCall !== call) {
+      stopTracks(stream);
+      throw new DOMException("The call ended", "AbortError");
+    }
+    call.micStream = stream;
+    for (const track of stream.getAudioTracks()) track.addEventListener("ended", () => linkLost(call));
+    measureLevel("mic", stream);
+    void refreshSoundOutputs();
+    return stream;
+  });
+}
+
+/** Tries after a lost link, each after this wait (and only while the browser is online). */
+const RETRY_MS = [500, 1_000, 2_000, 4_000, 8_000];
+
+/** The live link went down (offline, peer failed or disconnected for 3 s, channel closed, mic ended): reconnect. */
+export function linkLost(call = currentCall) {
+  if (call && currentCall === call && call.link === "live") void relink(call, { lost: true });
+}
+
+/** Wait `ms`, then until the browser is online; it ends early when the call does. */
+function pause(call, ms) {
+  return new Promise((resolve) => {
+    const { signal } = call.abort;
+    const finish = () => {
+      clearTimeout(timer);
+      window.removeEventListener("online", ready);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const ready = () => {
+      if (navigator.onLine) finish();
+    };
+    const timer = setTimeout(() => {
+      if (navigator.onLine) finish();
+      else window.addEventListener("online", ready);
+    }, ms);
+    signal.addEventListener("abort", finish);
+  });
+}
+
+/**
+ * Drop the call's session but keep the call: its turn history, captions and interview state carry over. A lost link
+ * stops the turn in flight (aborting its lookup); when the user is still owed an answer to what they last said, a
+ * resume turn asks for it once the call is back. `suspend` (the page went into the back-forward cache) also lets go
+ * of the mic.
+ */
+function unlink(call, { lost = false, suspend = false } = {}) {
   const { peer, channel } = call;
+  if (lost) {
+    const turn = call.turn;
+    const owed = unfinished(turn) && (turn.phase === "searching" || call.conversation.turns.at(-1)?.role === "user");
+    supersede(call, turn);
+    if (owed) call.queue.unshift(newTurn(call, "resume"));
+  }
+  drop(call, call.heard);
   Object.assign(call, {
-    relinkWanted: false, link: "reconnecting", peer: null, channel: null, response: null, output: null, heard: null,
-    updating: null, items: new Map(), cancelled: new Set(), commits: [], options: selectedOptions(),
+    relinkWanted: false, link: "reconnecting", peer: null, channel: null, sender: null, response: null, output: null,
+    heard: null, notice: null, updating: null, items: new Map(), cancelled: new Set(), commits: [],
+    options: selectedOptions(),
   });
   channel?.close();
   peer?.close();
   clearTimeout(call.micResumeTimer);
   finishSpeech(call);
+  if (suspend) {
+    stopTracks(call.micStream);
+    call.micStream = null;
+  }
   Object.assign(call.mic, { ptt: call.options.pushToTalk, held: false, echoGuard: false, guardedItems: new Set() });
   if (call.mic.ptt) call.mic.userMuted = false;
   call.pace = { msPerWeight: 48 / call.options.speed, msPerToken: SPEECH_MS_PER_TOKEN / call.options.speed };
   speaker.muted = false;
   renderVoicePill();
+  render(call);
+}
+
+/**
+ * Reconnect the call on a new session with the options now selected: for a settings change at a turn boundary, or at
+ * once after a lost link, trying five times with backoff. The conversation is replayed as text, the interview resent,
+ * and nothing greets. One reconnect runs at a time.
+ */
+async function relink(call, { lost = false } = {}) {
+  if (call.relinking) return;
+  call.relinking = true;
+  unlink(call, { lost });
   try {
-    await connect(call, { greet: false, fresh: true, mic: Promise.resolve(call.micStream) });
-  } catch (error) {
-    failCall(call, error);
+    await reconnect(call, { lost });
+  } finally {
+    call.relinking = false;
   }
+}
+
+async function reconnect(call, { lost }) {
+  for (let attempt = 0; attempt < RETRY_MS.length; attempt++) {
+    if (lost || attempt) await pause(call, RETRY_MS[attempt]);
+    if (currentCall !== call) return;
+    try {
+      await connect(call, { greet: false, fresh: true, mic: callMic(call) });
+      return;
+    } catch (error) {
+      if (currentCall !== call) return;
+      console.warn("Could not reconnect the voice call.", error);
+      call.channel?.close();
+      call.peer?.close();
+      if (attempt === RETRY_MS.length - 1) failCall(call, error);
+    }
+  }
+}
+
+/** The page went into the back-forward cache: let go of the session and the mic, and keep the call to resume. */
+export function suspendCall() {
+  const call = currentCall;
+  if (!call || call.suspended) return;
+  call.suspended = true;
+  unlink(call, { lost: true, suspend: true });
+}
+
+/** The page came back from the back-forward cache: reconnect the suspended call. */
+export function resumeCall() {
+  const call = currentCall;
+  if (!call?.suspended) return;
+  call.suspended = false;
+  void relink(call, { lost: true });
 }
 
 /** Push to talk: a press is explicit, so it is accepted at once and stops whatever was playing. */

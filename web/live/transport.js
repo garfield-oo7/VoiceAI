@@ -37,6 +37,7 @@ import { API } from "../shared.js";
 
 const SINK_KEY = "sidekick.sinkId";
 const CONNECT_TIMEOUT_MS = 20_000;
+const DISCONNECTED_GRACE_MS = 3_000;
 /** A session minted ahead is used only with this much of its life left; one with no stated life counts as this long. */
 const WARM_MARGIN_MS = 60_000;
 
@@ -217,8 +218,17 @@ export async function openPeer(call, { options, signal, onMessage, onTrack, onLo
     };
     channel.onclose = () => fail("channel closed");
     channel.onerror = () => fail("channel error");
+    // "disconnected" often recovers by itself (a brief network blip), so it counts as lost only after a grace period.
+    let grace;
     peer.onconnectionstatechange = () => {
-      if (peer.connectionState === "failed" || peer.connectionState === "closed") fail("peer " + peer.connectionState);
+      clearTimeout(grace);
+      const state = peer.connectionState;
+      if (state === "failed" || state === "closed") fail("peer " + state);
+      else if (state === "disconnected") {
+        grace = setTimeout(() => {
+          if (peer.connectionState === "disconnected") fail("peer disconnected");
+        }, DISCONNECTED_GRACE_MS);
+      }
     };
   });
   const negotiated = (async () => {

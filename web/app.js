@@ -10,10 +10,11 @@ import {
   attachments, cancelText, dropAttachments, sendText, setTextStatus, shareWithCall, textRequest, updateSendButton,
 } from "./chat.js";
 import {
-  applySettings, beginTalking, connectCall, endTalking, setMuted, startCall, stopCall, stopSidekick, warmCall,
+  applySettings, beginTalking, connectCall, endTalking, linkLost, resumeCall, setMuted, startCall, stopCall,
+  stopSidekick, suspendCall, warmCall,
 } from "./live/call.js";
 import { connectSettings } from "./settings.js";
-import { connectStage, setStatus } from "./live/stage.js";
+import { connectStage, retakeScreen, setStatus } from "./live/stage.js";
 import { refreshSoundOutputs } from "./live/transport.js";
 
 const callButton = document.querySelector("#call");
@@ -41,17 +42,26 @@ connectStage({ startCall, stopCall, beginTalking, endTalking, stopSidekick, setM
 document.querySelector("#wordmark").textContent = BRAND;
 document.querySelector("#chat-wordmark").textContent = BRAND;
 
-window.addEventListener("pagehide", () => {
-  stopCall();
+// The page's only lifecycle listeners. Into the back-forward cache, a call is suspended and resumes on return;
+// leaving for good ends it.
+window.addEventListener("pagehide", (event) => {
+  if (event.persisted) suspendCall();
+  else stopCall();
   cancelText();
   setTextStatus();
   updateSendButton();
   releaseCamera();
 });
-window.addEventListener("pageshow", () => updateCamera());
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") warmCall();
+window.addEventListener("pageshow", (event) => {
+  updateCamera();
+  if (event.persisted) resumeCall();
 });
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  warmCall();
+  retakeScreen();
+});
+window.addEventListener("offline", () => linkLost());
 
 function resetConversation() {
   stopCall();

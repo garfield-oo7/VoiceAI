@@ -52,6 +52,7 @@ function setLabel(button, label) {
  */
 export function render(call) {
   const state = voiceState(call);
+  holdScreen(call);
   const idle = state === "idle" || state === "ended";
   const ptt = Boolean(call?.mic.ptt);
   const listening = ptt ? (finePointer.matches ? "Hold Space to talk" : "Hold to talk") : "Listening";
@@ -89,6 +90,41 @@ export function render(call) {
   setLabel(voiceOrb, action ?? label);
   if (action) voiceOrb.removeAttribute("aria-disabled");
   else voiceOrb.setAttribute("aria-disabled", "true");
+}
+
+/** The screen wake lock: held while a call is up (reconnecting included), so a phone screen does not sleep mid-call. */
+let screenLock = null;
+
+/**
+ * Hold or let go of the screen wake lock for `call`. render() calls it after every transition. A refused request is
+ * not retried until the page is shown again (retakeScreen).
+ */
+function holdScreen(call) {
+  if (!navigator.wakeLock) return;
+  if (!call || call.link === "ended") {
+    screenLock?.sentinel?.release().catch(() => {});
+    screenLock = null;
+    return;
+  }
+  if (screenLock || document.visibilityState !== "visible") return;
+  const lock = { sentinel: null };
+  screenLock = lock;
+  navigator.wakeLock.request("screen").then((sentinel) => {
+    if (screenLock !== lock) return void sentinel.release().catch(() => {});
+    lock.sentinel = sentinel;
+    sentinel.addEventListener("release", () => {
+      if (screenLock === lock) screenLock = null;
+    });
+  }, (error) => {
+    lock.refused = true;
+    console.warn("Could not keep the screen on.", error);
+  });
+}
+
+/** The page is shown again: the browser let go of the lock while it was hidden, so take it again (once if refused). */
+export function retakeScreen() {
+  if (screenLock?.refused) screenLock = null;
+  holdScreen(currentCall);
 }
 
 /** Show a message: during a call it is an error notice until the next turn; otherwise it stays until the next call. */
