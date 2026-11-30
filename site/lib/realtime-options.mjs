@@ -29,7 +29,7 @@ export const pacingInstructions = " Speak calmly and at a relaxed pace. Keep rep
 export function realtimeAudio({ voice, speed, mic, pushToTalk, allowInterrupt }) {
   return {
     input: {
-      transcription: { model: "gpt-4o-mini-transcribe" },
+      transcription: { model: "gpt-live-transcribe" },
       noise_reduction: { type: mic },
       turn_detection: pushToTalk ? null : {
         type: "semantic_vad",

@@ -189,7 +189,8 @@ h2.sk-book__copy {
 
   .sk-book .sk-book__sheet[hidden],
   .sk-book .sk-book__stage[data-direction] .sk-book__sheet {
-    display: block;
+    /* Beats the app-wide [hidden] { display: none !important } so every page prints. */
+    display: block !important;
     animation: none;
   }
 
@@ -217,7 +218,8 @@ h2.sk-book__copy {
 
   .sk-book__controls,
   .sk-book__dots,
-  .sk-book__status {
+  .sk-book__status,
+  .sk-book__drawing {
     display: none !important;
   }
 }
@@ -252,4 +254,597 @@ h2.sk-book__copy {
   background: inherit;
   content: "";
   transform: rotate(45deg);
+}
+
+/* Book manifest viewer (renderBook). Scoped to .sk-book--manifest so /create/ is unchanged. */
+
+.sk-book--manifest {
+  --book-accent: #e8e1d5;
+  --book-paper: #fffaf2;
+  --book-ink: #2f2a26;
+  --book-muted: #6b6259;
+  --book-line: #d8cebf;
+  --book-button: #fff;
+  --book-action: #226644;
+  --book-action-ink: #fff;
+  --book-control-ink: #2f2a26;
+  --book-highlight-ink: #1d1a17;
+  --book-card: #fdf3dc;
+  --book-tape: #e9dcb8b3;
+  --book-pending: #efe6d8;
+  --voice-0: inherit;
+  --voice-1: #a8432c;
+  --voice-2: #24609a;
+  --voice-3: #7a46a6;
+  --voice-4: #2d7448;
+  max-width: 980px;
+  border-color: var(--book-line);
+}
+
+:root[data-theme="dark"] .sk-book--manifest {
+  --book-accent: #1c201e;
+  --book-paper: #272c29;
+  --book-ink: #f0efe8;
+  --book-muted: #b3beb3;
+  --book-line: #3a433d;
+  --book-button: #222624;
+  --book-action: #acf0bd;
+  --book-action-ink: #172b1d;
+  --book-control-ink: #f2f4eb;
+  --book-card: #323833;
+  --book-tape: #c9bd9a66;
+  --book-pending: #313833;
+  --voice-1: #ff9f88;
+  --voice-2: #8ec5ff;
+  --voice-3: #d2adff;
+  --voice-4: #93ddaf;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .sk-book--manifest {
+    --book-accent: #1c201e;
+    --book-paper: #272c29;
+    --book-ink: #f0efe8;
+    --book-muted: #b3beb3;
+    --book-line: #3a433d;
+    --book-button: #222624;
+    --book-action: #acf0bd;
+    --book-action-ink: #172b1d;
+    --book-control-ink: #f2f4eb;
+    --book-card: #323833;
+    --book-tape: #c9bd9a66;
+    --book-pending: #313833;
+    --voice-1: #ff9f88;
+    --voice-2: #8ec5ff;
+    --voice-3: #d2adff;
+    --voice-4: #93ddaf;
+  }
+}
+
+.sk-book--manifest .sk-book__sheet {
+  box-shadow: 0 8px 22px #0000001f;
+}
+
+.sk-book--manifest button {
+  border-color: var(--book-line);
+  background: var(--book-button);
+}
+
+.sk-book--manifest .sk-book__dots button {
+  color: var(--book-muted);
+}
+
+.sk-book--manifest .sk-book__dots button[aria-current="page"] {
+  background: var(--book-action);
+  color: var(--book-action-ink);
+}
+
+.sk-book--manifest .sk-book__status {
+  color: var(--book-muted);
+}
+
+.sk-book__narration {
+  display: none;
+}
+
+.sk-book__title {
+  margin: 0.55em 0 0;
+  font: 700 clamp(32px, 5vw, 50px)/1.1 var(--book-font, Georgia, serif);
+  overflow-wrap: anywhere;
+}
+
+.sk-book__heading {
+  margin: 0 0 0.6em;
+  font: 700 clamp(22px, 3vw, 30px)/1.2 var(--book-font, Georgia, serif);
+  overflow-wrap: anywhere;
+}
+
+.sk-book__picture--cover {
+  aspect-ratio: 3 / 2;
+  max-height: 460px;
+}
+
+.sk-book--manifest .sk-book__picture {
+  background: var(--book-pending);
+}
+
+/* Generated art is 3:2. Narrow it to fit the height limit rather than crop it, so faces stay in frame. */
+.sk-book--manifest .sk-book__picture--art {
+  width: min(100%, 630px);
+  margin-inline: auto;
+  aspect-ratio: 3 / 2;
+}
+
+.sk-book--manifest .sk-book__picture--art.sk-book__picture--cover {
+  width: min(100%, 690px);
+}
+
+/* A streamed preview stays soft until the final picture replaces it. The clip keeps the blur inside the frame. */
+.sk-book--manifest .sk-book__picture--partial {
+  filter: blur(6px) saturate(0.85);
+  clip-path: inset(0 round 16px);
+}
+
+/* Sits over the bottom of the preview; its height and margin add up to zero, so removing it moves nothing. */
+.sk-book__drawing {
+  position: relative;
+  width: fit-content;
+  height: 28px;
+  margin: -28px auto 0;
+  transform: translateY(-12px);
+  padding: 0 12px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--book-paper, #fff) 85%, transparent);
+  color: var(--book-muted, #6b5f7a);
+  font: italic 600 13px/28px system-ui, sans-serif;
+}
+
+.sk-book__drawing[hidden] {
+  display: none;
+}
+
+/* A book with no photo or art still gets a cover: a framed title page, not a short text card. */
+.sk-book--manifest .sk-book__sheet--cover:not(:has(.sk-book__picture)) {
+  padding-block: clamp(56px, 16vh, 150px);
+  outline: 2px solid var(--book-line);
+  outline-offset: -14px;
+}
+
+.sk-book--manifest .sk-book__sheet--cover:not(:has(.sk-book__picture))::before {
+  content: "\2726";
+  color: var(--book-muted);
+  font-size: 28px;
+  line-height: 1;
+  display: block;
+  text-align: center;
+}
+
+/* Takes its box from .sk-book__picture, which it also carries, so the finished picture lands in the same frame. */
+.sk-book__pending {
+  display: grid;
+  place-items: center;
+  background: linear-gradient(100deg, var(--book-pending) 30%, color-mix(in srgb, var(--book-pending), var(--book-paper) 60%) 50%, var(--book-pending) 70%) 0 0 / 300% 100%;
+  color: var(--book-muted);
+  font: italic 600 16px/1.3 system-ui, sans-serif;
+  animation: sk-book-shimmer 1.6s linear infinite;
+}
+
+@keyframes sk-book-shimmer {
+  to { background-position: -150% 0; }
+}
+
+/* A finished picture sharpens from the top down over a blurred copy of itself (or of its preview). */
+.sk-book__reveal {
+  position: relative;
+  overflow: hidden;
+}
+
+.sk-book__reveal > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.sk-book__reveal > img:first-child {
+  filter: blur(18px) saturate(0.85);
+  transform: scale(1.1);
+}
+
+.sk-book__reveal > img:last-child {
+  mask-image: linear-gradient(to bottom, #000 40%, transparent 60%);
+  mask-size: 100% 250%;
+  mask-repeat: no-repeat;
+  animation: sk-book-sweep 1.4s cubic-bezier(0.45, 0, 0.3, 1) both;
+}
+
+@keyframes sk-book-sweep {
+  from { mask-position: 0 100%; }
+  to { mask-position: 0 0; }
+}
+
+@keyframes sk-book-fade {
+  from { opacity: 0; }
+}
+
+.sk-book__gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 14px;
+  margin-top: 4px;
+}
+
+.sk-book__gallery:has(> :only-child) {
+  grid-template-columns: 1fr;
+}
+
+.sk-book__snapshot,
+.sk-book__polaroid {
+  margin: 0;
+}
+
+.sk-book__snapshot .sk-book__photo {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  max-height: 440px;
+  border-radius: 14px;
+  object-fit: cover;
+  background: var(--book-pending);
+}
+
+/* A drawing beside the photos matches their frame, so the panels line up while it draws and once it's done. */
+.sk-book__snapshot .sk-book__picture {
+  aspect-ratio: 3 / 2;
+  max-height: 440px;
+  border-radius: 14px;
+}
+
+.sk-book__snapshot figcaption {
+  margin-top: 6px;
+  color: var(--book-muted);
+  font: italic 15px/1.35 Georgia, serif;
+}
+
+.sk-book--manifest .sk-book__copy {
+  white-space: normal;
+}
+
+.sk-book--manifest[data-kind="scrapbook"] .sk-book__copy {
+  margin-top: 0.8em;
+  font: 500 clamp(18px, 2.2vw, 22px)/1.55 var(--book-font, Georgia, serif);
+  text-align: start;
+}
+
+.sk-book--manifest[data-kind="scrapbook"] .sk-book__sheet > .sk-book__copy {
+  max-width: 640px;
+  margin-inline: auto;
+}
+
+.sk-book--manifest[data-kind="scrapbook"] .sk-book__sheet--cover .sk-book__copy {
+  text-align: center;
+}
+
+.sk-book__voices {
+  margin-top: 0.6em;
+}
+
+.sk-book__speakers {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 14px;
+  margin: 0;
+  font: 600 14px/1.3 system-ui, sans-serif;
+}
+
+.sk-book__speaker::before {
+  display: inline-block;
+  width: 0.7em;
+  height: 0.7em;
+  margin-inline-end: 0.35em;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+
+.sk-book__copy--voices {
+  margin-top: 0.3em;
+}
+
+.sk-book--manifest [data-voice="0"] { color: var(--book-ink); }
+.sk-book--manifest [data-voice="1"] { color: var(--voice-1); }
+.sk-book--manifest [data-voice="2"] { color: var(--voice-2); }
+.sk-book--manifest [data-voice="3"] { color: var(--voice-3); }
+.sk-book--manifest [data-voice="4"] { color: var(--voice-4); }
+
+.sk-book__board {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1fr);
+  grid-template-areas: "p1 card p2" "p3 card p2";
+  align-items: center;
+  gap: 18px 22px;
+  padding: 8px 4px 14px;
+}
+
+.sk-book__board[data-photos="0"] { grid-template-columns: 1fr; grid-template-areas: "card"; }
+.sk-book__board[data-photos="1"] { grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); grid-template-areas: "p1 card"; }
+.sk-book__board[data-photos="2"] { grid-template-areas: "p1 card p2"; }
+.sk-book__board[data-photos="4"] { grid-template-areas: "p1 card p2" "p3 card p4"; }
+
+.sk-book__polaroid {
+  padding: 8px 8px 0;
+  background: #fff;
+  box-shadow: 0 3px 10px #00000038;
+  transform: rotate(-4deg);
+  transition: transform 200ms ease;
+}
+
+.sk-book__polaroid:nth-child(2) { transform: rotate(3.5deg) translateY(10px); }
+.sk-book__polaroid:nth-child(3) { transform: rotate(2deg) translateX(8px); }
+.sk-book__polaroid:hover { transform: rotate(0) scale(1.03); z-index: 1; }
+
+.sk-book__polaroid .sk-book__photo {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  background: #ece7df;
+}
+
+.sk-book__polaroid .sk-book__pending {
+  aspect-ratio: 1;
+  border-radius: 0;
+}
+
+/* Generated art is 3:2, so its card keeps that shape instead of the photos' square crop. */
+.sk-book__artcard {
+  padding-bottom: 8px;
+}
+
+.sk-book--manifest .sk-book__artcard .sk-book__picture {
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  border-radius: 0;
+  clip-path: inset(0);
+}
+
+.sk-book__polaroid figcaption {
+  padding: 8px 2px 10px;
+  color: #3b3530;
+  font: 500 17px/1.2 "Bradley Hand", "Segoe Print", "Comic Neue", "Chalkboard SE", cursive;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.sk-book__facts {
+  position: relative;
+  padding: 18px 20px 16px;
+  border-radius: 6px;
+  background: var(--book-card);
+  box-shadow: 0 2px 8px #0000001f;
+  text-align: start;
+  transform: rotate(-0.6deg);
+}
+
+.sk-book__facts::before {
+  position: absolute;
+  top: -11px;
+  left: 50%;
+  width: 92px;
+  height: 22px;
+  background: var(--book-tape);
+  content: "";
+  transform: translateX(-50%) rotate(-3deg);
+}
+
+.sk-book__facts .sk-book__copy {
+  margin: 0;
+}
+
+.sk-book__facts ul {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0 0;
+  padding: 12px 0 0 1.1em;
+  border-top: 1px dashed var(--book-line);
+  font: 15px/1.45 system-ui, sans-serif;
+}
+
+.sk-book__cite a {
+  margin-inline-start: 2px;
+  color: var(--book-action);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.sk-book__cite a:hover,
+.sk-book__cite a:focus-visible {
+  text-decoration: underline;
+}
+
+.sk-book__timeline {
+  position: relative;
+  display: grid;
+  gap: 16px;
+  margin: 18px auto 0;
+  padding: 0 0 0 28px;
+  max-width: 620px;
+  list-style: none;
+  text-align: start;
+}
+
+.sk-book__timeline::before {
+  position: absolute;
+  inset: 6px auto 6px 7px;
+  width: 2px;
+  background: var(--book-line);
+  content: "";
+}
+
+.sk-book__timeline li {
+  position: relative;
+  display: grid;
+  gap: 2px;
+  font: 16px/1.45 system-ui, sans-serif;
+}
+
+.sk-book__timeline li::before {
+  position: absolute;
+  top: 5px;
+  left: -27px;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--book-paper);
+  border-radius: 50%;
+  background: var(--book-action);
+  content: "";
+}
+
+.sk-book__timeline strong {
+  color: var(--book-action);
+  font: 700 15px/1.3 system-ui, sans-serif;
+  letter-spacing: 0.02em;
+}
+
+.sk-book__sources {
+  display: grid;
+  gap: 12px;
+  margin: 18px auto 0;
+  padding-left: 1.6em;
+  max-width: 640px;
+  font: 16px/1.4 system-ui, sans-serif;
+  text-align: start;
+}
+
+.sk-book__sources a {
+  color: var(--book-action);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.sk-book__host {
+  display: block;
+  color: var(--book-muted);
+  font-size: 13px;
+}
+
+.sk-book__source--cited {
+  animation: sk-book-cited 1.6s ease-out;
+  border-radius: 6px;
+}
+
+@keyframes sk-book-cited {
+  from { background: #ffd86799; }
+  to { background: transparent; }
+}
+
+.sk-book__quiz {
+  margin: 20px auto 0;
+  padding: 14px 16px;
+  max-width: 560px;
+  border: 1px dashed var(--book-line);
+  border-radius: 16px;
+}
+
+.sk-book__question {
+  margin: 0 0 10px;
+  font: 700 18px/1.35 system-ui, sans-serif;
+}
+
+.sk-book__options {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.sk-book--manifest .sk-book__options button[data-result="right"] {
+  border-color: #2d7448;
+  background: #d8f1df;
+  color: #173d25;
+}
+
+.sk-book--manifest .sk-book__options button[data-result="wrong"] {
+  text-decoration: line-through;
+}
+
+.sk-book__feedback:empty {
+  display: none;
+}
+
+.sk-book__feedback {
+  margin: 10px 0 0;
+  color: var(--book-muted);
+  font: 600 15px/1.4 system-ui, sans-serif;
+}
+
+@media (max-width: 640px) {
+  .sk-book--manifest {
+    padding: 8px;
+    border-radius: 20px;
+  }
+
+  .sk-book--manifest .sk-book__sheet {
+    padding: 14px;
+  }
+
+  .sk-book__board,
+  .sk-book__board[data-photos] {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas: "card card" "p1 p2" "p3 p3";
+    gap: 18px 14px;
+  }
+
+  .sk-book__board[data-photos="1"] { grid-template-areas: "card card" "p1 p1"; }
+  .sk-book__board[data-photos="0"] { grid-template-areas: "card card"; }
+  .sk-book__board[data-photos="4"] { grid-template-areas: "card card" "p1 p2" "p3 p4"; }
+
+  .sk-book__board[data-photos="3"] .sk-book__polaroid:nth-child(3) {
+    justify-self: center;
+    width: 60%;
+  }
+
+  .sk-book__board[data-photos="1"] .sk-book__polaroid {
+    justify-self: center;
+    width: 70%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sk-book__pending,
+  .sk-book__source--cited {
+    animation: none;
+  }
+
+  .sk-book__reveal > img:first-child {
+    display: none;
+  }
+
+  .sk-book__reveal > img:last-child {
+    mask-image: none;
+    animation: sk-book-fade 0.25s ease-out both;
+  }
+}
+
+@media print {
+  .sk-book__pending,
+  .sk-book__quiz,
+  .sk-book__reveal > img:first-child {
+    display: none;
+  }
+
+  .sk-book__reveal > img:last-child {
+    mask-image: none;
+    animation: none;
+    object-fit: contain;
+  }
+
+  /* Only a full-page picture fills the printed page; art beside the photos keeps its frame. */
+  .sk-book__artcard .sk-book__picture,
+  .sk-book__snapshot .sk-book__picture {
+    height: auto;
+    aspect-ratio: 3 / 2;
+  }
 }

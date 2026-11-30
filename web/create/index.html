@@ -67,6 +67,10 @@
           <span><strong>Video for socials</strong><small>Make a short narrated video to share.</small></span>
         </button>
       </div>
+      <div class="interview" id="interview" aria-live="polite" hidden>
+        <ol id="interview-turns"></ol>
+        <p class="interview-status" id="interview-status" hidden></p>
+      </div>
       <form class="intent" id="intent">
         <input id="intent-text" aria-label="Or tell Sidekick what you want" placeholder="Or tell Sidekick what you want…">
         <button id="mic" type="button" aria-label="Speak your answer" aria-pressed="false" hidden>🎙</button>
@@ -83,18 +87,6 @@
             <label><input type="radio" name="layout" value="mosaic"><span>Mosaic</span></label>
           </div>
         </fieldset>
-        <div id="story-settings" hidden>
-          <label class="child-name">Child’s name <span>(optional)</span><input name="childName" maxlength="80" autocomplete="off"></label>
-          <fieldset>
-            <legend>Choose a language</legend>
-            <div class="chips">
-              <label><input type="radio" name="language" value="English" checked><span>English</span></label>
-              <label><input type="radio" name="language" value="中文"><span lang="zh">中文</span></label>
-              <label><input type="radio" name="language" value="Melayu"><span lang="ms">Melayu</span></label>
-              <label><input type="radio" name="language" value="தமிழ்"><span lang="ta">தமிழ்</span></label>
-            </div>
-          </fieldset>
-        </div>
         <fieldset id="video-settings" hidden>
           <legend>Choose a video format</legend>
           <div class="chips">
@@ -113,7 +105,7 @@
           <p id="quality-hint" aria-live="polite" hidden></p>
         </fieldset>
         <label class="custom-instructions" for="style-instructions">Custom instructions</label>
-        <textarea id="style-instructions" rows="3" maxlength="500" placeholder="Make it a bedtime story about our trip to Sentosa"></textarea>
+        <textarea id="style-instructions" rows="3" maxlength="500" placeholder="Any special style or instructions?"></textarea>
         <fieldset id="genre-settings" hidden>
           <legend>Genre</legend>
           <div class="chips" id="genre-chips"></div>
@@ -148,6 +140,7 @@
       <p class="notice error" id="narration-error" role="status" hidden></p>
       <div class="result-actions">
         <a class="primary" id="download" download>Download</a>
+        <a class="primary" id="open-book" target="_blank" rel="noopener" hidden>Open full book</a>
         <button id="another" type="button">Make something else</button>
         <button id="reset" type="button">Start over</button>
       </div>

@@ -201,8 +201,62 @@ async function script(body, env, ownerPrompt = "") {
   }
 }
 
+const TIMED_MODEL = "eleven_v4";
+const LANGUAGE_CODES = new Map(Object.entries({
+  english: "en", 中文: "zh", chinese: "zh", mandarin: "zh", 华语: "zh", 普通话: "zh",
+  melayu: "ms", "bahasa melayu": "ms", malay: "ms", தமிழ்: "ta", tamil: "ta",
+  "bahasa indonesia": "id", indonesian: "id", español: "es", spanish: "es", français: "fr", french: "fr",
+  deutsch: "de", german: "de", 日本語: "ja", japanese: "ja", 한국어: "ko", korean: "ko", हिन्दी: "hi", hindi: "hi",
+  "tiếng việt": "vi", vietnamese: "vi", ไทย: "th", thai: "th", filipino: "fil", tagalog: "fil",
+}));
+
+export function languageCode(language) {
+  const name = typeof language === "string" ? language.trim().toLowerCase() : "";
+  return LANGUAGE_CODES.get(name) ?? (/^[a-z]{2,3}$/.test(name) ? name : undefined);
+}
+
+async function elevenLabsTimed(path, body, env) {
+  const apiKey = env.ELEVENLABS_API_KEY?.trim();
+  if (!apiKey) throw new Error("ELEVENLABS_API_KEY not set");
+  const response = await fetch(`https://api.elevenlabs.io/v1/${path}?output_format=mp3_44100_128`, {
+    method: "POST",
+    headers: { "xi-api-key": apiKey, "Content-Type": "application/json" },
+    body: JSON.stringify({ ...body, model_id: TIMED_MODEL }),
+    signal: AbortSignal.timeout(90_000),
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`HTTP ${response.status}`);
+  }
+  const { audio_base64, alignment, voice_segments } = await response.json();
+  const audio = Buffer.from(audio_base64 ?? "", "base64");
+  if (!audio.length || !alignment?.characters?.length) throw new Error("No timed audio output");
+  return { audio, alignment, voice_segments };
+}
+
+export async function narrateTimed({ text, voiceId, languageCode: language, previousText, nextText }, env) {
+  const voice = voiceId ?? (env.ELEVENLABS_VOICE_ID?.trim() || DEFAULT_VOICE_ID);
+  const { audio, alignment } = await elevenLabsTimed(`text-to-speech/${encodeURIComponent(voice)}/with-timestamps`, {
+    text,
+    language_code: languageCode(language),
+    previous_text: previousText || undefined,
+    next_text: nextText || undefined,
+  }, env);
+  return { audio, alignment };
+}
+
+export async function narrateDialogue({ lines, languageCode: language }, env) {
+  if (lines.reduce((total, line) => total + line.text.length, 0) > 2000) throw new Error("Dialogue exceeds 2,000 characters");
+  if (new Set(lines.map((line) => line.voiceId)).size > 10) throw new Error("Dialogue uses more than 10 voices");
+  const { audio, alignment, voice_segments } = await elevenLabsTimed("text-to-dialogue/with-timestamps", {
+    inputs: lines.map(({ text, voiceId }) => ({ text, voice_id: voiceId })),
+    language_code: languageCode(language),
+  }, env);
+  return { audio, alignment, voiceSegments: voice_segments ?? [] };
+}
+
 async function narrate(body, env) {
-  const { text, voiceId } = body ?? {};
+  const { text, voiceId, timestamps, language } = body ?? {};
   if (typeof text !== "string" || !text.trim() || text.length > 2500) {
     return Response.json({ error: "text must be a non-empty string of at most 2500 characters" }, { status: 400 });
   }
@@ -212,6 +266,19 @@ async function narrate(body, env) {
 
   const apiKey = env.ELEVENLABS_API_KEY?.trim();
   if (!apiKey) return Response.json({ error: "ELEVENLABS_API_KEY not set" }, { status: 503 });
+
+  if (language !== undefined && (typeof language !== "string" || language.length > 100)) {
+    return Response.json({ error: "language must be a string of at most 100 characters" }, { status: 400 });
+  }
+
+  if (timestamps === true) {
+    try {
+      const { audio, alignment } = await narrateTimed({ text, voiceId, languageCode: language }, env);
+      return Response.json({ audio_base64: audio.toString("base64"), alignment });
+    } catch (error) {
+      return providerError("ElevenLabs", error);
+    }
+  }
 
   const voice = voiceId ?? (env.ELEVENLABS_VOICE_ID?.trim() || DEFAULT_VOICE_ID);
   try {
