@@ -427,6 +427,11 @@ h1, h2, h3, p { margin: 0; }
 .voice-menu .interrupt-setting input { width: auto; min-height: auto; accent-color: #acf0bd; }
 .pace-settings button { white-space: nowrap; color: #eee; }
 .mic[data-hold="true"] { touch-action: none; user-select: none; }
+.end-call { min-height: 36px; flex: none; padding: .3rem .8rem; border: 1px solid var(--error-line); border-radius: 999px; background: transparent; color: var(--error-ink); font-size: .8rem; font-weight: 700; }
+.end-call:hover { background: var(--surface); }
+.mic.muted { position: relative; background: var(--raised); color: var(--ink); }
+.mic.muted::after { position: absolute; width: 2px; height: 26px; border-radius: 1px; background: currentColor; box-shadow: 0 0 0 2px var(--raised); content: ""; transform: rotate(45deg); }
+button.voice-orb[aria-disabled="true"] { cursor: default; }
 .mic[data-hold="true"].live:not(.recording) { animation: none; }
 .sharing-note { color: var(--muted); font-size: .72rem; }
 .sharing-note a { color: inherit; }

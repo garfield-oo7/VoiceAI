@@ -9,7 +9,7 @@ import {
 import {
   attachments, cancelText, dropAttachments, sendText, setTextStatus, shareWithCall, textRequest, updateSendButton,
 } from "./chat.js";
-import { beginTalking, connectCall, endTalking, startCall, stopCall } from "./live/call.js";
+import { beginTalking, connectCall, endTalking, setMuted, startCall, stopCall, stopSidekick } from "./live/call.js";
 import { connectStage, setStatus } from "./live/stage.js";
 import { refreshSoundOutputs } from "./live/transport.js";
 
@@ -32,7 +32,7 @@ connectUi({
   resetConversation,
 });
 connectCall({ shareWithCall });
-connectStage({ startCall, stopCall, beginTalking, endTalking });
+connectStage({ startCall, stopCall, beginTalking, endTalking, stopSidekick, setMuted });
 
 document.querySelector("#wordmark").textContent = BRAND;
 document.querySelector("#chat-wordmark").textContent = BRAND;

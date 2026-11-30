@@ -10,14 +10,17 @@ const voiceOrb = document.querySelector("#voice-orb");
 
 /** Call actions app.js registers at boot, so the controls never import the call. */
 const hooks = {};
-export function connectStage({ startCall, stopCall, beginTalking, endTalking }) {
-  Object.assign(hooks, { startCall, stopCall, beginTalking, endTalking });
+export function connectStage({ startCall, stopCall, beginTalking, endTalking, stopSidekick, setMuted }) {
+  Object.assign(hooks, { startCall, stopCall, beginTalking, endTalking, stopSidekick, setMuted });
 }
 
 const LABELS = {
   permission: "Connecting…", connecting: "Connecting…", reconnecting: "Reconnecting…", hearing: "Listening…",
   thinking: "Thinking…", searching: "Checking the web…", speaking: "Sidekick is speaking…", muted: "Muted",
 };
+/** The states in which a tap on the orb stops Sidekick (hands-free). */
+const STOPPABLE = new Set(["thinking", "searching", "speaking"]);
+const finePointer = matchMedia("(pointer: fine)");
 /** The message shown when no call is live: why the last one ended, or nothing. */
 let notice = { message: "", state: "idle" };
 
@@ -34,11 +37,21 @@ export function voiceState(call) {
   return "listening";
 }
 
-/** The only writer of the voice state, the status line and the orb's label. */
+function setLabel(button, label) {
+  button.setAttribute("aria-label", label);
+  button.title = label;
+}
+
+/**
+ * The only writer of the voice state, the status line and the call controls. #call starts a call, then is Mute
+ * (hands-free) or hold to talk (push to talk); End ends it; the orb's label names what a tap on it does.
+ */
 export function render(call) {
   const state = voiceState(call);
   const idle = state === "idle" || state === "ended";
-  const label = state === "listening" ? (call.mic.ptt ? "Hold to talk" : "Listening") : LABELS[state];
+  const ptt = Boolean(call?.mic.ptt);
+  const listening = ptt ? (finePointer.matches ? "Hold Space to talk" : "Hold to talk") : "Listening";
+  const label = state === "listening" ? listening : LABELS[state];
   const message = idle ? notice.message : call.notice ?? label;
   cameraScreen.dataset.voiceState = state;
   renderCallView();
@@ -46,9 +59,24 @@ export function render(call) {
   if (status.textContent !== message) status.textContent = message;
   status.dataset.state = idle ? notice.state : call.notice ? "error" : /^(permission|connecting|reconnecting)$/.test(state) ? "connecting" : "live";
   status.dataset.speaking = String(state === "speaking");
+
+  const muted = Boolean(call?.mic.userMuted);
+  callButton.dataset.hold = String(ptt);
+  callButton.classList.toggle("live", Boolean(call) && !muted);
+  callButton.classList.toggle("muted", muted);
+  callButton.classList.toggle("recording", Boolean(call?.mic.held));
+  if (call && !ptt) callButton.setAttribute("aria-pressed", String(muted));
+  else callButton.removeAttribute("aria-pressed");
+  if (call) callButton.setAttribute("aria-keyshortcuts", ptt ? "Space" : "M");
+  else callButton.removeAttribute("aria-keyshortcuts");
+  setLabel(callButton, !call ? "Start voice" : ptt ? "Hold to talk" : muted ? "Unmute microphone" : "Mute microphone");
+  stopVoiceButton.hidden = !call;
+  voiceHint.hidden = !call;
   if (!voiceOrb) return;
-  voiceOrb.setAttribute("aria-label", idle ? "Start voice" : label);
-  voiceOrb.title = voiceOrb.getAttribute("aria-label");
+  const action = !call ? "Start voice" : ptt ? "Hold to talk" : STOPPABLE.has(state) ? "Stop Sidekick" : null;
+  setLabel(voiceOrb, action ?? label);
+  if (action) voiceOrb.removeAttribute("aria-disabled");
+  else voiceOrb.setAttribute("aria-disabled", "true");
 }
 
 /** Show a message: during a call it is an error notice until the next turn; otherwise it stays until the next call. */
@@ -114,22 +142,9 @@ export function stopLevels() {
   voiceOrb?.style.setProperty("--level", "0");
 }
 
-export function setCallActive(active) {
-  const hold = active && currentCall.mic.ptt;
-  const label = hold ? "Hold to talk" : active ? "Stop voice" : "Start voice";
-  callButton.dataset.hold = String(hold);
-  callButton.classList.remove("recording");
-  stopVoiceButton.hidden = !hold;
-  callButton.classList.toggle("live", active);
-  callButton.setAttribute("aria-pressed", String(active));
-  callButton.setAttribute("aria-label", label);
-  callButton.title = label;
-  voiceHint.hidden = !active;
-}
-
 callButton.addEventListener("click", () => {
   if (!currentCall) void hooks.startCall();
-  else if (!currentCall.mic.ptt) hooks.stopCall();
+  else if (!currentCall.mic.ptt) hooks.setMuted(!currentCall.mic.userMuted);
 });
 stopVoiceButton.addEventListener("click", () => hooks.stopCall());
 
@@ -140,29 +155,36 @@ callButton.addEventListener("pointerup", (event) => {
   if (callButton.hasPointerCapture(event.pointerId)) hooks.endTalking(true);
 });
 callButton.addEventListener("lostpointercapture", () => hooks.endTalking(false));
-/** Space on #call holds to talk; only that hold ends when #call loses focus (pressing the orb moves focus too). */
+
+/** Space holds to talk anywhere but where it types, follows a link or presses another button; M mutes (hands-free). */
+const TYPING = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
+const SPACE_OWNERS = `${TYPING}, a[href], summary, button:not(#call, #voice-orb), [role='button']`;
 let spaceHeld = false;
-callButton.addEventListener("keydown", (event) => {
-  if (event.key !== " " || !currentCall?.mic.ptt) return;
-  event.preventDefault();
-  if (!event.repeat && hooks.beginTalking()) spaceHeld = true;
+document.addEventListener("keydown", (event) => {
+  const call = currentCall;
+  if (!call || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key === " " && call.mic.ptt && !event.target.closest?.(SPACE_OWNERS)) {
+    event.preventDefault();
+    if (!event.repeat && hooks.beginTalking()) spaceHeld = true;
+  } else if (event.key.toLowerCase() === "m" && !call.mic.ptt && !event.repeat && !event.target.closest?.(TYPING)) {
+    event.preventDefault();
+    hooks.setMuted(!call.mic.userMuted);
+  }
 });
-callButton.addEventListener("keyup", (event) => {
-  if (event.key !== " " || !currentCall?.mic.ptt) return;
+document.addEventListener("keyup", (event) => {
+  if (event.key !== " " || !spaceHeld) return;
   event.preventDefault();
   spaceHeld = false;
   hooks.endTalking(true);
 });
-callButton.addEventListener("blur", () => {
-  if (!spaceHeld) return;
+window.addEventListener("blur", () => {
   spaceHeld = false;
   hooks.endTalking(false);
 });
-window.addEventListener("blur", () => hooks.endTalking(false));
 
 voiceOrb?.addEventListener("click", () => {
-  if (currentCall?.mic.ptt) return;
-  callButton.click();
+  if (!currentCall) void hooks.startCall();
+  else if (!currentCall.mic.ptt && STOPPABLE.has(voiceState(currentCall))) hooks.stopSidekick();
 });
 voiceOrb?.addEventListener("pointerdown", (event) => {
   if (event.button === 0 && event.isPrimary && hooks.beginTalking()) voiceOrb.setPointerCapture(event.pointerId);

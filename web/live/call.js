@@ -5,7 +5,7 @@ import { allowInterrupt, selectedLanguage, selectedPace, selectedTalkMode, selec
 import { openConversation, recordTurn } from "../store.js";
 import { addTranscript, clearAnswerChips, removeLiveRow, renderHistory } from "../ui.js";
 import { finishSpeech, followSpeech, listenSpeech, renderSpeech, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
-import { measureLevel, render, setCallActive, setStatus, startLevels, stopLevels } from "./stage.js";
+import { measureLevel, render, setStatus, startLevels, stopLevels } from "./stage.js";
 import { runTool } from "./tools.js";
 import {
   audioUnlock, currentCall, EVENT, ITEM, playSpeaker, refreshSoundOutputs, send, sendConversationItem, setCurrentCall,
@@ -18,6 +18,8 @@ const MIC_RESUME_DELAY_MS = 400;
  * with no new caption words (unless its words so far already count), and this long after its speech stops with no caption.
  */
 const CANDIDATE_HOLD_MS = 1_200;
+/** Before its first caption word a candidate waits longer: the first delta came 0.97 to 1.4 s after speech_started. */
+const CANDIDATE_FIRST_WORD_MS = 2_000;
 const FILLER_TRANSCRIPTS = new Set(["uh", "um", "hmm", "hm", "you", "thank you", "thanks"]);
 // One-word answers to the book interview's confirm questions, in each supported language.
 const SHORT_ANSWERS = new Set(["yes", "yeah", "yep", "no", "nope", "ok", "对", "是", "好", "不", "行", "ya", "tak", "ஆம்", "சரி"]);
@@ -26,8 +28,6 @@ const BOOK_SUMMARY = /here['’]?s what i['’]?ll make/i;
 const VOICE_GREETING = 'Say one short greeting. In English, say "Hi! What would you like to talk about?"';
 /** Phases after which a turn never speaks again. */
 const FINISHED = new Set(["done", "dropped", "superseded"]);
-
-const callButton = document.querySelector("#call");
 
 /** Chat's hand-off app.js registers at boot: files attached before the call opened go to it. */
 const hooks = {};
@@ -136,13 +136,41 @@ function supersede(call, turn) {
   }
 }
 
-/** The only client interrupt: cancel the active response and drop the audio still queued to play. */
+/**
+ * The only client interrupt: cancel the active response and drop the audio still queued to play. Each is sent once.
+ * Clearing the buffer makes the server truncate the reply where playback stopped (conversation.item.truncated, probed
+ * 2026-12-01), so the model remembers only what was heard and B1's cut marks follow that event; no client truncate.
+ */
 export function interrupt(call) {
+  // The clear goes first: the server answers it sooner, and the audio is what the user hears. Its answer takes a
+  // network round trip (about 170 ms), so the speaker is silenced at once until the buffer reports it is cleared.
+  if (call.output && !call.output.cleared) {
+    call.output.cleared = true;
+    speaker.muted = true;
+    send(call, { type: EVENT.clearPlayback });
+  }
   if (call.response && !call.response.cancelled) {
     call.response.cancelled = true;
     send(call, { type: EVENT.cancelResponse, ...(call.response.id ? { response_id: call.response.id } : {}) });
   }
-  if (call.output) send(call, { type: EVENT.clearPlayback });
+}
+
+/** A tap on the orb while Sidekick is busy: stop its turn (a lookup included) and whatever it is saying, then listen. */
+export function stopSidekick() {
+  const call = currentCall;
+  if (!call) return;
+  supersede(call, call.turn);
+  interrupt(call);
+  step(call);
+}
+
+/** Mute: the call stays up and nothing the mic hears reaches Sidekick. */
+export function setMuted(muted) {
+  const call = currentCall;
+  if (!call || call.mic.ptt) return;
+  call.mic.userMuted = muted;
+  applyMic(call);
+  step(call);
 }
 
 function drop(call, turn) {
@@ -161,7 +189,7 @@ function holdCandidate(call, turn, always = false) {
     if (call.heard !== turn) return;
     drop(call, turn);
     step(call);
-  }, CANDIDATE_HOLD_MS);
+  }, turn.caption || turn.stopped ? CANDIDATE_HOLD_MS : CANDIDATE_FIRST_WORD_MS);
 }
 
 /** A voice candidate that has stopped and said something real now owes a reply, and is accepted. */
@@ -328,6 +356,7 @@ function handleEvent(call, event) {
       break;
     }
     case EVENT.playbackStarted: {
+      speaker.muted = false;
       call.output = { responseId: event.response_id, startedAt: performance.now() };
       if (!call.options.allowInterrupt && !call.mic.ptt) {
         clearTimeout(call.micResumeTimer);
@@ -343,6 +372,7 @@ function handleEvent(call, event) {
     case EVENT.playbackStopped:
     case EVENT.playbackCleared:
       call.output = null;
+      speaker.muted = false;
       if (call.mic.echoGuard) {
         clearTimeout(call.micResumeTimer);
         call.micResumeTimer = setTimeout(() => {
@@ -414,9 +444,9 @@ export function stopCall(message = "Stopped", state = "idle") {
   stopTracks(call.micStream);
   stopLevels();
   speaker.pause();
+  speaker.muted = false;
   speaker.srcObject = null;
   audioUnlock.hidden = true;
-  setCallActive(false);
   renderHistory();
   setStatus(message, state);
 }
@@ -459,7 +489,6 @@ export async function startCall() {
   };
   setCurrentCall(call);
   renderHistory();
-  setCallActive(true);
   render(call);
   playSpeaker(call);
   startLevels();
@@ -566,7 +595,6 @@ export function beginTalking() {
   accept(call, newTurn(call, "ptt"));
   Object.assign(call.mic, { held: true, heldAt: performance.now() });
   applyMic(call);
-  callButton.classList.add("recording");
   render(call);
   return true;
 }
@@ -576,7 +604,6 @@ export function endTalking(commit) {
   if (!call?.mic.ptt || !call.mic.held) return;
   call.mic.held = false;
   applyMic(call);
-  callButton.classList.remove("recording");
   const turn = call.turn;
   if (!commit || performance.now() - call.mic.heldAt < 200) {
     send(call, { type: EVENT.clearInput });
