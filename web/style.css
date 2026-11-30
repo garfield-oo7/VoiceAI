@@ -264,6 +264,8 @@ h1, h2, h3, p { margin: 0; }
   overflow-wrap: anywhere;
 }
 .status[data-state="idle"] { display: none; }
+.status-retry { min-height: 36px; margin: 0 0 .45rem; padding: .3rem .9rem; border: 1px solid var(--error-line); border-radius: 999px; background: transparent; color: var(--error-ink); font-size: .78rem; font-weight: 700; }
+.status-retry:hover { background: var(--surface); }
 .status::before { content: ""; width: .43rem; height: .43rem; flex: 0 0 .43rem; border-radius: 50%; background: var(--muted); }
 .status[data-state="live"]::before { background: var(--mint); }
 .status[data-state="connecting"]::before { background: var(--connecting); }

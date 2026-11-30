@@ -32,7 +32,10 @@ export const ITEM = {
   toolCall: "function_call",
   toolOutput: "function_call_output",
 };
+import { API } from "../shared.js";
+
 const SINK_KEY = "sidekick.sinkId";
+const CONNECT_TIMEOUT_MS = 20_000;
 
 export const speaker = document.querySelector("#speaker");
 export const audioUnlock = document.querySelector("#audio-unlock");
@@ -103,6 +106,117 @@ export function sendConversationItem(call, role, content) {
     type: EVENT.createItem,
     item: { type: ITEM.message, role, content },
   });
+}
+
+/** An error whose message is already words a person can act on. */
+function plain(message) {
+  return Object.assign(new Error(message), { plain: true });
+}
+
+/** What went wrong starting or keeping a call, in words a person can act on. */
+export function plainError(error) {
+  if (error?.plain) return error.message;
+  switch (error?.name) {
+    case "NotAllowedError":
+    case "SecurityError":
+      return "Microphone blocked. Allow the microphone for this site in your browser, then tap Retry.";
+    case "NotFoundError":
+    case "OverconstrainedError":
+      return "No microphone found. Connect one, then tap Retry.";
+    case "NotReadableError":
+      return "Another app is using the microphone. Close it, then tap Retry.";
+    case "TimeoutError":
+      return "Connecting took too long. Check your internet connection, then tap Retry.";
+  }
+  if (!navigator.onLine) return "You're offline. Check your internet connection, then tap Retry.";
+  // fetch rejects with a TypeError when the network fails ("Failed to fetch", "Load failed").
+  if (error instanceof TypeError) return "Can't reach Sidekick. Check your internet connection, then tap Retry.";
+  return "Sidekick couldn't connect. Tap Retry.";
+}
+
+export function openMic() {
+  return navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  });
+}
+
+async function mintSession(options, signal) {
+  const response = await fetch(API.session, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(options),
+    signal,
+  });
+  const body = await response.json().catch(() => ({}));
+  if (response.ok && body.value) return body;
+  throw plain(response.status === 503 ? "Voice isn't set up on this server yet." : "Sidekick couldn't start a voice session. Tap Retry.");
+}
+
+/**
+ * Open a Realtime session on a new peer for `call`. /session and the offer start together, and the peer offers an
+ * audio sender with no track yet: the mic joins it by replaceTrack whenever the caller has one, so a permission prompt
+ * never holds up the connection. `call.peer`, `call.channel` and `call.sender` are set at once, so stopping the call
+ * closes them. Resolves when the data channel opens; rejects (plain words via plainError) on any failure before that.
+ * After that, a lost connection is reported once through `onLost`. Every handler ignores a peer that is no longer the call's.
+ */
+export async function openPeer(call, { options, signal, onMessage, onTrack, onLost }) {
+  const session = mintSession(options, signal);
+  // It is awaited only after the offer is made; this keeps an early failure from reading as unhandled meanwhile.
+  session.catch(() => {});
+  const peer = new RTCPeerConnection();
+  const { sender } = peer.addTransceiver("audio", { direction: "sendrecv" });
+  const channel = peer.createDataChannel(API.channel);
+  Object.assign(call, { peer, channel, sender });
+  const current = () => currentCall === call && call.peer === peer;
+  let open = false;
+  let lost = false;
+  peer.ontrack = (event) => {
+    if (current()) onTrack(event);
+  };
+  channel.onmessage = ({ data }) => {
+    if (current()) onMessage(data);
+  };
+  const opened = new Promise((resolve, reject) => {
+    const fail = (reason) => {
+      if (!open) reject(plain("The voice connection failed. Tap Retry."));
+      else if (!lost && current()) {
+        lost = true;
+        onLost(reason);
+      }
+    };
+    channel.onopen = () => {
+      open = true;
+      resolve();
+    };
+    channel.onclose = () => fail("channel closed");
+    channel.onerror = () => fail("channel error");
+    peer.onconnectionstatechange = () => {
+      if (peer.connectionState === "failed" || peer.connectionState === "closed") fail("peer " + peer.connectionState);
+    };
+  });
+  const negotiated = (async () => {
+    const offer = await peer.createOffer();
+    await peer.setLocalDescription(offer);
+    const { value } = await session;
+    const answer = await fetch(API.calls, {
+      method: "POST",
+      body: offer.sdp,
+      headers: { Authorization: "Bearer " + value, "Content-Type": "application/sdp" },
+      signal,
+    });
+    const sdp = await answer.text();
+    if (!answer.ok) throw plain("OpenAI didn't accept the voice connection. Tap Retry.");
+    if (current()) await peer.setRemoteDescription({ type: "answer", sdp });
+  })();
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error("Connecting timed out"), { name: "TimeoutError" })), CONNECT_TIMEOUT_MS);
+  });
+  try {
+    await Promise.race([Promise.all([negotiated, opened]), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 soundPicker.addEventListener("change", () => void selectSoundOutput(soundPicker.value));

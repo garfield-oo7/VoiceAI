@@ -7,6 +7,7 @@ const cameraScreen = document.querySelector("#camera-screen");
 const callButton = document.querySelector("#call");
 const stopVoiceButton = document.querySelector("#stop-voice");
 const voiceOrb = document.querySelector("#voice-orb");
+const retryButton = document.querySelector("#retry-call");
 
 /** Call actions app.js registers at boot, so the controls never import the call. */
 const hooks = {};
@@ -15,14 +16,14 @@ export function connectStage({ startCall, stopCall, beginTalking, endTalking, st
 }
 
 const LABELS = {
-  permission: "Connecting…", connecting: "Connecting…", reconnecting: "Reconnecting…", hearing: "Listening…",
+  permission: "Allow the microphone…", connecting: "Connecting…", reconnecting: "Reconnecting…", hearing: "Listening…",
   thinking: "Thinking…", searching: "Checking the web…", speaking: "Sidekick is speaking…", muted: "Muted",
 };
 /** The states in which a tap on the orb stops Sidekick (hands-free). */
 const STOPPABLE = new Set(["thinking", "searching", "speaking"]);
 const finePointer = matchMedia("(pointer: fine)");
-/** The message shown when no call is live: why the last one ended, or nothing. */
-let notice = { message: "", state: "idle" };
+/** The message shown when no call is live: why the last one ended, or nothing; `retry` offers Retry beside it. */
+let notice = { message: "", state: "idle", retry: false };
 
 /** What the call is doing, for the screen. First match wins; searching and speaking overlap, and speaking shows. */
 export function voiceState(call) {
@@ -59,6 +60,7 @@ export function render(call) {
   if (status.textContent !== message) status.textContent = message;
   status.dataset.state = idle ? notice.state : call.notice ? "error" : /^(permission|connecting|reconnecting)$/.test(state) ? "connecting" : "live";
   status.dataset.speaking = String(state === "speaking");
+  retryButton.hidden = !(idle && notice.retry);
 
   const muted = Boolean(call?.mic.userMuted);
   callButton.dataset.hold = String(ptt);
@@ -79,9 +81,9 @@ export function render(call) {
 }
 
 /** Show a message: during a call it is an error notice until the next turn; otherwise it stays until the next call. */
-export function setStatus(message, state = "live") {
+export function setStatus(message, state = "live", { retry = false } = {}) {
   if (currentCall) currentCall.notice = message;
-  else notice = { message, state };
+  else notice = { message, state, retry };
   render(currentCall);
 }
 
@@ -175,6 +177,9 @@ callButton.addEventListener("click", () => {
   else if (!currentCall.mic.ptt) hooks.setMuted(!currentCall.mic.userMuted);
 });
 stopVoiceButton.addEventListener("click", () => hooks.stopCall());
+retryButton.addEventListener("click", () => {
+  if (!currentCall) void hooks.startCall();
+});
 
 callButton.addEventListener("pointerdown", (event) => {
   if (event.button === 0 && event.isPrimary && hooks.beginTalking()) callButton.setPointerCapture(event.pointerId);
