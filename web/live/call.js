@@ -95,12 +95,13 @@ export async function sendInterview(call) {
   const book = call.conversation.book;
   if (!book?.looked) return;
   try {
-    const response = await fetch(`${API.interview}/${encodeURIComponent(book.id)}`, { signal: call.abort.signal });
+    const { signal } = call.attempt;
+    const response = await fetch(`${API.interview}/${encodeURIComponent(book.id)}`, { signal });
     if (!response.ok) return;
     const { instructions } = await response.json();
-    sendConversationItem(call, "system", [{ type: ITEM.text, text: instructions }]);
+    if (!signal.aborted) sendConversationItem(call, "system", [{ type: ITEM.text, text: instructions }]);
   } catch (error) {
-    if (!call.abort.signal.aborted) console.warn("Could not send the book interview to the voice call.", error);
+    if (!call.attempt.signal.aborted) console.warn("Could not send the book interview to the voice call.", error);
   }
 }
 
@@ -136,6 +137,7 @@ function heardSpeech(call, text) {
 
 /** A greeting or shared files: answered after the current turn, never over it. */
 export function queueTurn(call, origin) {
+  call.queue = call.queue.filter((turn) => turn.origin !== "resume");
   call.queue.push(newTurn(call, origin));
   step(call);
 }
@@ -672,6 +674,7 @@ export function stopCall(message = "Stopped", state = "idle", { retry = false } 
   setCurrentCall(null);
   call.link = "ended";
   call.abort.abort();
+  call.attempt.abort();
   call.turn?.abort.abort();
   clearTimeout(call.heard?.holdTimer);
   for (const id of [...call.lines.keys()]) removeLiveRow(call.lines, id);
@@ -713,6 +716,9 @@ export async function startCall() {
   const options = selectedOptions();
   const call = {
     abort: new AbortController(),
+    /** This connection's generation: unlink and stopCall abort it, and every await in connecting checks it. */
+    attempt: new AbortController(),
+    wasLive: false,
     conversation: openConversation(),
     options,
     link: "connecting",
@@ -747,20 +753,25 @@ export async function startCall() {
   playSpeaker(call);
   startLevels();
 
-  // The mic is asked for while the session connects; the call goes live when both are in.
+  const { attempt } = call;
   try {
-    await connect(call, { greet: true, mic: callMic(call) });
+    await connect(call);
   } catch (error) {
-    failCall(call, error);
+    // A first connect cut short by a suspend is not a failure: the call resumes on return.
+    if (call.attempt === attempt) failCall(call, error);
   }
 }
 
 /**
  * Open a Realtime session for `call` and put its mic on it: /session, the offer and the mic run together (transport.js
- * openPeer), and the call goes live once the channel is open and the mic is in. It runs again on a reconnect.
- * `greet`: a new call, so an empty conversation gets a greeting and files attached before the call are shared.
+ * openPeer). Once the channel is open and the mic is in, the conversation is replayed and the interview sent, and only
+ * then does the call go live, so no reply is asked for ahead of them. It runs again on a reconnect; it returns early
+ * when its generation (`call.attempt`) is superseded. The first time a call goes live, an empty conversation gets a
+ * greeting and an unanswered last question is answered.
  */
-async function connect(call, { greet, mic, fresh = false }) {
+async function connect(call, { fresh = false } = {}) {
+  const { attempt } = call;
+  const current = () => currentCall === call && call.attempt === attempt;
   if (call.link !== "reconnecting") call.link = "connecting";
   render(call);
   // Only a mic that is slow to come (the browser is asking) says so; a granted one arrives in about 50 ms.
@@ -771,9 +782,10 @@ async function connect(call, { greet, mic, fresh = false }) {
       render(call);
     }
   }, MIC_PROMPT_MS);
+  const mic = callMic(call, attempt);
   const opened = openPeer(call, {
     options: call.options,
-    signal: call.abort.signal,
+    signal: attempt.signal,
     fresh,
     onMessage: (data) => receive(call, data),
     onTrack: ({ streams, track }) => {
@@ -799,18 +811,25 @@ async function connect(call, { greet, mic, fresh = false }) {
   } finally {
     clearTimeout(asking);
   }
-  if (currentCall !== call || call.peer !== peer) return;
-  // Lost while the mic was still coming: this attempt failed (a reconnect tries again).
-  if (call.channel.readyState !== "open") throw new Error("The voice connection closed while connecting");
+  if (!current()) return;
+  for (const turn of call.conversation.turns.slice(-CHAT_TURNS)) sendVoiceContext(call, turn);
+  await sendInterview(call);
+  if (!current()) return;
+  // Lost while the mic or the interview was still coming: this attempt failed (a reconnect tries again).
+  if (call.channel.readyState !== "open" || peer.connectionState === "failed" || peer.connectionState === "closed") {
+    throw new Error("The voice connection closed while connecting");
+  }
   call.link = "live";
   reconcileSettings(call);
-  for (const turn of call.conversation.turns.slice(-CHAT_TURNS)) sendVoiceContext(call, turn);
-  void sendInterview(call);
-  if (greet && !call.conversation.turns.length) call.queue.push(newTurn(call, "greeting"));
-  if (greet) {
+  if (!call.wasLive) {
+    call.wasLive = true;
+    const last = call.conversation.turns.at(-1);
+    if (!last) call.queue.push(newTurn(call, "greeting"));
+    else if (last.role === "user" && !call.queue.length) call.queue.push(newTurn(call, "resume"));
     cue("connect");
-    hooks.shareWithCall(call.conversation);
   }
+  // Files that finished uploading while the call was away go to it now.
+  hooks.shareWithCall(call.conversation);
   step(call);
 }
 
@@ -828,13 +847,14 @@ function receive(call, data) {
  * The call's mic: the one it has while its track is live, else a new one (after the track ended, or a suspend).
  * A track that ends mid-call (unplugged, taken by the system) reconnects with a new one.
  */
-function callMic(call) {
+function callMic(call, attempt) {
   const live = call.micStream?.getAudioTracks().some(({ readyState }) => readyState === "live");
   if (live) return Promise.resolve(call.micStream);
   stopTracks(call.micStream);
   call.micStream = null;
   return openMic().then((stream) => {
-    if (currentCall !== call) {
+    // A mic that arrives for a connection already given up (the call ended, or the page was suspended) is let go.
+    if (currentCall !== call || call.attempt !== attempt) {
       stopTracks(stream);
       throw new DOMException("The call ended", "AbortError");
     }
@@ -851,13 +871,14 @@ const RETRY_MS = [500, 1_000, 2_000, 4_000, 8_000];
 
 /** The live link went down (offline, peer failed or disconnected for 3 s, channel closed, mic ended): reconnect. */
 export function linkLost(call = currentCall) {
-  if (call && currentCall === call && call.link === "live") void relink(call, { lost: true });
+  if (!call || currentCall !== call || call.link !== "live") return false;
+  void relink(call, { lost: true });
+  return true;
 }
 
-/** Wait `ms`, then until the browser is online; it ends early when the call does. */
-function pause(call, ms) {
+/** Wait `ms`, then until the browser is online; it ends early when `signal` (the connection's generation) aborts. */
+function pause(signal, ms) {
   return new Promise((resolve) => {
-    const { signal } = call.abort;
     const finish = () => {
       clearTimeout(timer);
       window.removeEventListener("online", ready);
@@ -883,12 +904,22 @@ function pause(call, ms) {
  */
 function unlink(call, { lost = false, suspend = false } = {}) {
   const { peer, channel } = call;
+  call.attempt.abort();
+  call.attempt = new AbortController();
+  // A reply still playing is cut where it is: its record keeps only the words heard, so the replay sends only those.
+  const speech = call.output && call.speech?.response === call.output.responseId ? call.speech : null;
+  if (speech && speech.startedAt !== null && speech.cutMs === null) {
+    speech.cutMs = performance.now() - speech.startedAt;
+    renderSpeech(call);
+    keepHeard(call, speech.response);
+  }
   if (lost) {
     const turn = call.turn;
     // Words already on the record stay as a finished row: the replay sends them.
     const row = turn?.record && call.lines.get(turn.userItemId)?.parentElement;
     if (row?.hasAttribute("data-live")) addTranscript("user", turn.record.text, { lines: call.lines, id: turn.userItemId });
-    const owed = unfinished(turn) && (turn.phase === "searching" || call.conversation.turns.at(-1)?.role === "user");
+    // Owed: the last words on the record are the user's, or the turn is in a lookup (or past it, its answer asked for).
+    const owed = unfinished(turn) && (turn.tools.size > 0 || call.conversation.turns.at(-1)?.role === "user");
     supersede(call, turn);
     if (owed) call.queue.unshift(newTurn(call, "resume"));
   }
@@ -896,7 +927,6 @@ function unlink(call, { lost = false, suspend = false } = {}) {
   Object.assign(call, {
     relinkWanted: false, link: "reconnecting", peer: null, channel: null, sender: null, response: null, output: null,
     heard: null, notice: null, updating: null, items: new Map(), cancelled: new Set(), commits: [],
-    options: selectedOptions(),
   });
   channel?.close();
   peer?.close();
@@ -906,43 +936,43 @@ function unlink(call, { lost = false, suspend = false } = {}) {
     stopTracks(call.micStream);
     call.micStream = null;
   }
-  Object.assign(call.mic, { ptt: call.options.pushToTalk, held: false, echoGuard: false, guardedItems: new Set() });
-  if (call.mic.ptt) call.mic.userMuted = false;
-  call.pace = { msPerWeight: 48 / call.options.speed, msPerToken: SPEECH_MS_PER_TOKEN / call.options.speed };
+  Object.assign(call.mic, { held: false, echoGuard: false, guardedItems: new Set() });
   speaker.muted = false;
-  renderVoicePill();
+  takeOptions(call);
   render(call);
 }
 
-/**
- * Reconnect the call on a new session with the options now selected: for a settings change at a turn boundary, or at
- * once after a lost link, trying five times with backoff. The conversation is replayed as text, the interview resent,
- * and nothing greets. One reconnect runs at a time.
- */
-async function relink(call, { lost = false } = {}) {
-  if (call.relinking) return;
-  call.relinking = true;
-  unlink(call, { lost });
-  try {
-    await reconnect(call, { lost });
-  } finally {
-    call.relinking = false;
-  }
+/** The next session runs with the options selected now; it runs before each try, so a change made meanwhile wins. */
+function takeOptions(call) {
+  call.options = selectedOptions();
+  call.mic.ptt = call.options.pushToTalk;
+  if (call.mic.ptt) call.mic.userMuted = false;
+  call.pace = { msPerWeight: 48 / call.options.speed, msPerToken: SPEECH_MS_PER_TOKEN / call.options.speed };
+  applyMic(call);
+  renderVoicePill();
 }
 
-async function reconnect(call, { lost }) {
-  for (let attempt = 0; attempt < RETRY_MS.length; attempt++) {
-    if (lost || attempt) await pause(call, RETRY_MS[attempt]);
-    if (currentCall !== call) return;
+/**
+ * Reconnect the call on a new session with the options selected at each try: for a settings change at a turn
+ * boundary, or after a lost link, trying five times with backoff. The conversation is replayed as text and the
+ * interview resent. A newer relink, a suspend or the end of the call supersedes this one (`call.attempt`).
+ */
+async function relink(call, { lost = false } = {}) {
+  unlink(call, { lost });
+  const { attempt } = call;
+  for (let i = 0; i < RETRY_MS.length; i++) {
+    if (lost || i) await pause(attempt.signal, RETRY_MS[i]);
+    if (currentCall !== call || call.attempt !== attempt) return;
+    takeOptions(call);
     try {
-      await connect(call, { greet: false, fresh: true, mic: callMic(call) });
+      await connect(call, { fresh: true });
       return;
     } catch (error) {
-      if (currentCall !== call) return;
+      if (currentCall !== call || call.attempt !== attempt) return;
       console.warn("Could not reconnect the voice call.", error);
       call.channel?.close();
       call.peer?.close();
-      if (attempt === RETRY_MS.length - 1) failCall(call, error);
+      if (i === RETRY_MS.length - 1) failCall(call, error);
     }
   }
 }
@@ -964,14 +994,15 @@ export function resumeCall() {
 }
 
 /**
- * Typed text in a live call is spoken: it stops whatever Sidekick is saying or hearing, goes in as a user item with
+ * Typed text in a call (live, or reconnecting: it waits for the call) is spoken: it stops whatever Sidekick is saying or hearing, goes in as a user item with
  * the camera view as it was sent, and owes a reply. `record` is the turn chat.js already recorded, shown in `row`.
  */
 export function sendTyped(call, record, row) {
   // Speech held on the talk key goes in first, so the typed turn's reply answers both.
   if (call.mic.held) release(call, true);
   drop(call, call.heard);
-  call.queue = call.queue.filter(({ origin }) => origin !== "greeting");
+  // The typed turn's reply answers everything before it: a greeting or resume still waiting is not needed.
+  call.queue = call.queue.filter(({ origin }) => origin !== "greeting" && origin !== "resume");
   const turn = Object.assign(newTurn(call, "typed"), { userText: record.text, row });
   accept(call, turn);
   sendVoiceContext(call, record);

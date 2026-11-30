@@ -207,10 +207,8 @@ export async function openPeer(call, { options, signal, onMessage, onTrack, onLo
   const opened = new Promise((resolve, reject) => {
     const fail = (reason) => {
       if (!open) reject(plain("The voice connection failed. Tap Retry."));
-      else if (!lost && current()) {
-        lost = true;
-        onLost(reason);
-      }
+      // Reported until the call acts on it: a loss while it is not live yet (the mic prompt is up) is not latched.
+      else if (!lost && current()) lost = onLost(reason) !== false;
     };
     channel.onopen = () => {
       open = true;

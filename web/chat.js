@@ -251,18 +251,24 @@ export function updateSendButton() {
     (!message.value.trim() && !attachments.some(({ state }) => state !== "failed"));
 }
 
+/** The call this conversation's typed turns go to: a live one, or one reconnecting (they wait for it, then are spoken). */
+function callFor(conversation) {
+  const call = currentCall;
+  return call && (call.link === "live" || call.link === "reconnecting") && call.conversation === conversation ? call : null;
+}
+
 export async function sendText(text) {
   const files = attachments.filter(({ state }) => state !== "failed");
+  const conversation = openConversation();
   let photo;
   try {
-    // A live call takes its own frame when the text goes in; this one is for a typed reply.
-    photo = files.length || currentCall?.link === "live" ? null : captureFrame(LIBRARY_JPEG_LENGTH);
+    // A call takes its own frame when the text goes in; this one is for a typed reply.
+    photo = files.length || callFor(conversation) ? null : captureFrame(LIBRARY_JPEG_LENGTH);
   } catch (error) {
     setTextStatus(error.message, "error");
     return;
   }
   const source = camera?.source;
-  const conversation = openConversation();
   const request = new AbortController();
   textRequest = request;
   message.value = "";
@@ -280,7 +286,7 @@ export async function sendText(text) {
     const userText = text || describeAttachments(shared);
     const row = addTranscript("user", userText, { attachments: shared });
     const turn = recordTurn(conversation, "user", userText, { attachments: shared });
-    const call = currentCall?.link === "live" && currentCall.conversation === conversation ? currentCall : null;
+    const call = callFor(conversation);
     const book = conversation.book;
     if (book && shared.length) book.needsLook = true;
     // In a live call Sidekick answers out loud; files still to look at get the spoken interview instead.
@@ -309,8 +315,8 @@ export async function sendText(text) {
         return;
       }
       if (textRequest !== request) return;
-      const live = currentCall;
-      if (live?.link === "live" && live.conversation === conversation) {
+      const live = callFor(conversation);
+      if (live) {
         await sendInterview(live);
         queueTurn(live, "share");
         setTextStatus();
