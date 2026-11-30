@@ -45,9 +45,19 @@ function captureForChannel(call) {
   return captureFrame(Math.min(dataChannelLimit, 131_072) - 512);
 }
 
-function sendCurrentFrame(call) {
+/** The camera view as the user finished speaking, kept on the turn until its reply is asked for. */
+function captureTurnFrame(call, turn) {
   try {
-    const imageUrl = captureForChannel(call);
+    turn.frame = captureForChannel(call);
+  } catch (error) {
+    console.warn("Could not capture a frame for this voice turn.", error);
+  }
+}
+
+function sendFrame(call, turn) {
+  try {
+    if (turn.frame === undefined) captureTurnFrame(call, turn);
+    const imageUrl = turn.frame;
     if (imageUrl && sendConversationItem(call, "user", [{ type: ITEM.image, image_url: imageUrl }])) {
       flashShutter();
       void uploadLibraryImage({ image: imageUrl, source: camera.source, kind: "look" });
@@ -99,7 +109,7 @@ function newTurn(call, origin) {
   const spoken = origin === "voice" || origin === "ptt";
   return {
     id: call.turnSeq++, origin, phase: spoken ? "hearing" : "settling", userItemId: null, userText: "", caption: "",
-    stopped: !spoken, owes: !spoken, frameSent: false, tools: new Map(), abort: new AbortController(), sources: null,
+    stopped: !spoken, owes: !spoken, frame: undefined, frameSent: false, tools: new Map(), abort: new AbortController(), sources: null,
   };
 }
 
@@ -203,9 +213,12 @@ function holdCandidate(call, turn, always = false) {
   }, turn.caption || turn.stopped ? CANDIDATE_HOLD_MS : CANDIDATE_FIRST_WORD_MS);
 }
 
-/** A voice candidate that has stopped and said something real now owes a reply, and is accepted. */
+/**
+ * A voice candidate that has stopped and said something real now owes a reply, and is accepted. The caption words
+ * streamed so far count, so a reply is asked for at speech_stopped instead of waiting about 0.6 s for the final caption.
+ */
 function settle(call, turn) {
-  if (turn.origin !== "voice" || call.heard !== turn || !turn.stopped || !heardSpeech(call, turn.userText)) return;
+  if (turn.origin !== "voice" || call.heard !== turn || !turn.stopped || !heardSpeech(call, turn.userText || turn.caption)) return;
   turn.owes = true;
   accept(call, turn);
 }
@@ -219,7 +232,7 @@ function maybeRespond(call) {
   if ([...turn.tools.values()].some(({ state }) => state === "running")) return;
   if ((turn.origin === "voice" || turn.origin === "ptt") && !turn.frameSent) {
     turn.frameSent = true;
-    sendCurrentFrame(call);
+    sendFrame(call, turn);
   }
   const eventId = `turn_${turn.id}_${++call.creates}`;
   const response = { metadata: { turn: String(turn.id) }, ...(turn.origin === "greeting" ? { instructions: VOICE_GREETING } : {}) };
@@ -382,6 +395,7 @@ function handleEvent(call, event) {
       if (call.mic.guardedItems.has(event.item_id) || turn?.origin !== "voice" || turn.stopped) break;
       turn.stopped = true;
       if (turn.phase === "hearing") turn.phase = "settling";
+      captureTurnFrame(call, turn);
       settle(call, turn);
       holdCandidate(call, turn, true);
       break;
@@ -409,6 +423,7 @@ function handleEvent(call, event) {
       // A dropped candidate shows no row unless its final caption counts ("Um." would flash under the answer).
       if (turn.phase !== "dropped" && (!row || row.hasAttribute("data-live"))) addTranscript("user", event.delta, { lines: call.lines, id: event.item_id, append: true, partial: true });
       holdCandidate(call, turn);
+      settle(call, turn);
       break;
     }
     case EVENT.userDone: {
@@ -785,6 +800,7 @@ export function endTalking(commit) {
   } else if (send(call, { type: EVENT.commitInput })) {
     // Released: the reply is owed now, without waiting for the caption.
     Object.assign(turn, { stopped: true, owes: true, phase: "settling" });
+    captureTurnFrame(call, turn);
     call.commits.push(turn);
   } else {
     drop(call, turn);
