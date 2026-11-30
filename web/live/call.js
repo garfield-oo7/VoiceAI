@@ -2,9 +2,9 @@ import { uploadLibraryImage } from "../library.js";
 import { API, CHAT_TURNS, stopTracks } from "../shared.js";
 import { camera, captureFrame, flashShutter } from "../camera.js";
 import { renderVoicePill, selectedOptions } from "../settings.js";
-import { openConversation, recordTurn } from "../store.js";
+import { amendTurn, openConversation, recordTurn } from "../store.js";
 import { addTranscript, clearAnswerChips, removeLiveRow, renderHistory } from "../ui.js";
-import { finishSpeech, followSpeech, listenSpeech, renderSpeech, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
+import { finishSpeech, followSpeech, heardWords, listenSpeech, renderSpeech, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
 import { cue, measureLevel, render, setStatus, startLevels, stopLevels } from "./stage.js";
 import { runTool } from "./tools.js";
 import {
@@ -143,18 +143,23 @@ function supersede(call, turn) {
  * The only client interrupt: cancel the active response and drop the audio still queued to play. Each is sent once.
  * Clearing the buffer makes the server truncate the reply where playback stopped (conversation.item.truncated, probed
  * 2026-12-01), so the model remembers only what was heard and B1's cut marks follow that event; no client truncate.
+ * Both responses go in `call.cancelled`: audio the server still starts for one of them is never played.
  */
 export function interrupt(call) {
   // The clear goes first: the server answers it sooner, and the audio is what the user hears. Its answer takes a
   // network round trip (about 170 ms), so the speaker is silenced at once until the buffer reports it is cleared.
   if (call.output && !call.output.cleared) {
     call.output.cleared = true;
+    call.cancelled.add(call.output.responseId);
     speaker.muted = true;
     send(call, { type: EVENT.clearPlayback });
   }
   if (call.response && !call.response.cancelled) {
     call.response.cancelled = true;
+    if (call.response.id) call.cancelled.add(call.response.id);
     send(call, { type: EVENT.cancelResponse, ...(call.response.id ? { response_id: call.response.id } : {}) });
+    // Audio made before the cancel lands still starts playing (843 ms measured): drop it from the buffer too.
+    if (!call.output) send(call, { type: EVENT.clearPlayback });
   }
 }
 
@@ -206,7 +211,7 @@ function settle(call, turn) {
 /** The only sender of response.create. */
 function maybeRespond(call) {
   if (call.link !== "live") return;
-  if (!unfinished(call.turn) && call.queue.length) call.turn = call.queue.shift();
+  if (!unfinished(call.turn) && call.queue.length && !call.output) call.turn = call.queue.shift();
   const turn = call.turn;
   if (!unfinished(turn) || !turn.owes || call.response || call.heard) return;
   if ([...turn.tools.values()].some(({ state }) => state === "running")) return;
@@ -299,6 +304,28 @@ async function updateSession(call, wanted) {
     if (!call.abort.signal.aborted) console.warn("Could not change the voice settings.", error);
   }
   if (call.updating === update) call.updating = null;
+}
+
+/**
+ * What the history keeps of a reply: all of it, or of a stopped one only the words heard before the cut (B1's cut marks),
+ * and nothing when it never played or the cut cannot be placed. Before the cut is known it keeps all; keepHeard trims it.
+ */
+function keptText(call, responseId, transcript) {
+  if (!call.cancelled.has(responseId)) return transcript;
+  const speech = call.speech?.response === responseId ? call.speech : null;
+  if (!speech || speech.startedAt === null) return "";
+  if (speech.cutMs === null) return transcript;
+  return heardWords(speech) ?? "";
+}
+
+/** A stopped reply: trim its history turn to what was heard, so a reconnect replays only that. */
+function keepHeard(call, responseId) {
+  const reply = call.reply;
+  if (reply?.responseId !== responseId || !reply.record) return;
+  const text = keptText(call, responseId, reply.record.text);
+  if (text === reply.record.text) return;
+  amendTurn(call.conversation, reply.record, text);
+  if (!text) reply.record = null;
 }
 
 async function runTools(call, turn, items) {
@@ -427,13 +454,23 @@ function handleEvent(call, event) {
       const sources = turn?.sources;
       if (turn) turn.sources = null;
       addTranscript("assistant", event.transcript, { lines: call.lines, id: event.item_id, sources });
-      recordTurn(call.conversation, "assistant", event.transcript, { sources });
+      const record = recordTurn(call.conversation, "assistant", keptText(call, event.response_id, event.transcript), { sources });
+      call.reply = { responseId: event.response_id, record };
       call.interview.spoken += 1;
       if (BOOK_SUMMARY.test(event.transcript)) call.interview.summarized = true;
       renderSpeech(call);
       break;
     }
     case EVENT.playbackStarted: {
+      if (call.cancelled.has(event.response_id)) {
+        // A reply already stopped: it stays silent, its audio is dropped, and it changes no state.
+        if (!call.output) {
+          speaker.muted = true;
+          send(call, { type: EVENT.clearPlayback });
+        }
+        keepHeard(call, event.response_id);
+        break;
+      }
       speaker.muted = false;
       call.output = { responseId: event.response_id, startedAt: performance.now() };
       if (!call.options.allowInterrupt && !call.mic.ptt) {
@@ -449,6 +486,8 @@ function handleEvent(call, event) {
     }
     case EVENT.playbackStopped:
     case EVENT.playbackCleared:
+      // The end of a stopped reply's audio that never became the output (or an older one) leaves the playing reply alone.
+      if (call.output && call.output.responseId !== event.response_id) break;
       call.output = null;
       speaker.muted = false;
       if (call.mic.echoGuard) {
@@ -464,6 +503,7 @@ function handleEvent(call, event) {
         else if (call.speech.startedAt !== null) {
           call.speech.cutMs = performance.now() - call.speech.startedAt;
           renderSpeech(call);
+          keepHeard(call, event.response_id);
         }
       }
       break;
@@ -479,13 +519,17 @@ function handleEvent(call, event) {
     case EVENT.responseCreated: {
       const pending = call.response;
       const turnId = event.response.metadata?.turn;
-      if (pending && !pending.id && (turnId === undefined || turnId === String(pending.turn.id))) pending.id = event.response.id;
+      if (pending && !pending.id && (turnId === undefined || turnId === String(pending.turn.id))) {
+        pending.id = event.response.id;
+        if (pending.cancelled) call.cancelled.add(pending.id);
+      }
       break;
     }
     case EVENT.truncated:
       if (call.speech?.id === event.item_id) {
         call.speech.cutMs = event.audio_end_ms;
         renderSpeech(call);
+        keepHeard(call, call.speech.response);
       }
       break;
     case EVENT.responseDone:
@@ -494,6 +538,7 @@ function handleEvent(call, event) {
         // A reply cancelled before its audio started is never played, so it never gets a stop to clear its marks.
         if (call.speech.startedAt === null && event.response.status !== "completed") finishSpeech(call);
       }
+      keepHeard(call, event.response.id);
       finishResponse(call, event.response);
       break;
     case EVENT.error: {
@@ -563,6 +608,8 @@ export async function startCall() {
     notice: null,
     items: new Map(),
     queue: [],
+    cancelled: new Set(),
+    reply: null,
     turnSeq: 1,
     creates: 0,
     relinkWanted: false,
@@ -694,7 +741,7 @@ async function relink(call) {
   const { peer, channel } = call;
   Object.assign(call, {
     relinkWanted: false, link: "reconnecting", peer: null, channel: null, response: null, output: null, heard: null,
-    updating: null, items: new Map(), options: selectedOptions(),
+    updating: null, items: new Map(), cancelled: new Set(), options: selectedOptions(),
   });
   channel?.close();
   peer?.close();

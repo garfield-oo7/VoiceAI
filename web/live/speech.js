@@ -144,6 +144,11 @@ function resyncSpeech(call, speech, ms) {
   speech.index = words.findIndex((word) => word.weight > weight);
 }
 
+/** The words of a cut reply that were heard, as its cut marks show them; null where the marks are not drawn. */
+export function heardWords(speech) {
+  return speech.cutRange ? speech.cutRange.startContainer.data.slice(0, speech.cutRange.startOffset) : null;
+}
+
 /** The reply was heard to the end: clear the marks and learn this voice's pace for the next reply's first seconds. */
 export function finishSpeech(call, played = false) {
   const speech = call.speech;

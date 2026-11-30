@@ -99,6 +99,15 @@ function newSession() {
   return { id: crypto.randomUUID?.() || String(Date.now()), startedAt: Date.now(), title: "", turns: [] };
 }
 
+/** Change a recorded turn's text, or remove the turn when no text is left. */
+export function amendTurn(session, turn, text) {
+  const index = session.turns.indexOf(turn);
+  if (index < 0) return;
+  if (text.trim()) turn.text = text.trim();
+  else session.turns.splice(index, 1);
+  saveHistory();
+}
+
 export function recordTurn(session, role, text, { sources, attachments: shared, book, confirm } = {}) {
   if (!session || !text?.trim()) return;
   const turn = {
