@@ -411,13 +411,15 @@ h1, h2, h3, p { margin: 0; }
 .composer:focus-within { border-color: var(--focus-line); }
 .composer textarea { width: 100%; min-height: 2.4rem; max-height: 8rem; resize: none; field-sizing: content; padding: .45rem .45rem .2rem; border: 0; outline: 0; background: transparent; color: var(--ink); }
 .composer textarea::placeholder { color: var(--muted); opacity: 1; }
-.composer-actions { display: flex; align-items: center; gap: .25rem; }
+.composer-actions { display: flex; min-width: 0; align-items: center; gap: .25rem; }
 .composer-actions .icon { width: 40px; height: 40px; flex-basis: 40px; }
 .camera-toggle .camera-glyph { transform: scale(.78); }
 .camera-toggle[aria-pressed="true"] { background: var(--green); color: var(--mint); }
 .voice-control { position: relative; flex: none; }
-.composer-actions > .voice-control { margin-right: auto; }
-.voice-pill { display: flex; min-height: 36px; align-items: center; gap: .27rem; padding: .3rem .58rem; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--ink); font-size: .76rem; font-weight: 620; white-space: nowrap; }
+/* On a narrow phone in a call (End shown) the pill gives up its width, so Send stays inside the composer. */
+.composer-actions > .voice-control { flex: 0 1 auto; min-width: 0; margin-right: auto; }
+.voice-pill { display: flex; max-width: 100%; min-height: 36px; align-items: center; gap: .27rem; overflow: hidden; padding: .3rem .58rem; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--ink); font-size: .76rem; font-weight: 620; white-space: nowrap; }
+#voice-name { min-width: 3ch; overflow: hidden; text-overflow: ellipsis; }
 .voice-pill:hover, .voice-pill[aria-expanded="true"] { background: var(--raised); }
 .voice-wave { display: block; width: .15rem; height: .75rem; margin: 0 .27rem; border-radius: 2px; background: var(--mint); box-shadow: -.24rem 0 0 -.015rem var(--mint), .24rem 0 0 -.025rem var(--mint); }
 .voice-tier { color: var(--muted); }
@@ -517,6 +519,11 @@ button.voice-orb[aria-disabled="true"] { cursor: default; }
   .voice-backdrop { position: fixed; inset: 0; z-index: 4; display: block; background: #0007; }
   .voice-menu { position: fixed; inset: auto 0 0; width: 100%; padding: .85rem 1rem max(1rem, env(safe-area-inset-bottom)); border-radius: 12px 12px 0 0; }
   .voice-columns button { min-height: 38px; }
+}
+
+/* In a call End takes the room the tier had; the menu still shows the tier. */
+@media (max-width: 420px) {
+  .composer-actions:has(#stop-voice:not([hidden])) .voice-tier { display: none; }
 }
 
 @media (max-width: 375px) {
