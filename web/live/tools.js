@@ -19,7 +19,7 @@ function anySignal(signals) {
   return any.signal;
 }
 
-function saveMemory({ label, caption }) {
+async function saveMemory({ label, caption }) {
   if (typeof label !== "string" || typeof caption !== "string" || !label.trim() || !caption.trim()) {
     return { error: "A label and caption are required" };
   }
@@ -31,7 +31,7 @@ function saveMemory({ label, caption }) {
     image: photo,
     time: new Date().toISOString(),
   };
-  const result = addMemory(memory, camera.source);
+  const result = await addMemory(memory, camera.source);
   void syncMemory({ ...memory, conversation: recentConversation() });
   if (result.persisted === false) setStatus("Memory added. This browser could not store it.", "error");
   return result;
@@ -98,7 +98,7 @@ export async function runTool(call, turn, item) {
       case "get_weather":
         return await fetchWeather(args.area, signal);
       case "save_memory":
-        return saveMemory(args);
+        return await saveMemory(args);
       case "lookup_current_info":
         return await lookupInfo(turn, signal, args.query);
       case "create_book":

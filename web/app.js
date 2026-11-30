@@ -1,10 +1,10 @@
 import { setupLibrary } from "./library.js";
 import { BRAND, demo } from "./shared.js";
 import { releaseCamera, showCameraMessage, startCamera, updateCamera, cameraRequested } from "./camera.js";
-import { closeConversation, connectStore } from "./store.js";
+import { activeConversation, closeConversation, connectStore } from "./store.js";
 import {
   addTranscript, connectUi, renderHistory, renderMemories, renderTranscriptState, selectedSession, setSidebar, showChat,
-  syncHistoryView,
+  showConversation, syncHistoryView,
 } from "./ui.js";
 import {
   attachments, cancelText, dropAttachments, sendText, setTextStatus, shareWithCall, textRequest, updateSendButton,
@@ -95,6 +95,8 @@ suggestions.querySelectorAll("button").forEach((button) => {
 });
 
 setupLibrary({ chat, setSidebar });
+// A reload keeps the conversation this tab was in; the next call replays it without a greeting.
+if (activeConversation && !demo) showConversation(activeConversation);
 setSidebar(false);
 
 if (selectedSession() && !history.state?.sidekickConversation) {

@@ -1,5 +1,5 @@
 import { API, BRAND } from "./shared.js";
-import { activeConversation, memories, removeSession, sessions } from "./store.js";
+import { activeConversation, continueConversation, memories, removeSession, sessions } from "./store.js";
 import { currentCall } from "./live/transport.js";
 
 const BOOK_POLL_MS = 2_500;
@@ -21,6 +21,7 @@ const pastChatTurns = document.querySelector("#past-chat-turns");
 const pastChatEmpty = document.querySelector("#past-chat-empty");
 const backToChat = document.querySelector("#back-to-chat");
 const pastChatDelete = document.querySelector("#past-chat-delete");
+const pastChatContinue = document.querySelector("#past-chat-continue");
 const transcript = document.querySelector("#transcript");
 const transcriptPanel = document.querySelector("#transcript-panel");
 const announcer = document.querySelector("#announcer");
@@ -64,6 +65,21 @@ function transcriptRow(role) {
   const line = document.createElement("p");
   row.append(name, line);
   return { row, line };
+}
+
+/** A recorded turn as a row, with its attachments, sources and book card. */
+function recordedRow(turn) {
+  const { row, line } = transcriptRow(turn.role);
+  line.textContent = turn.text;
+  row.append(...turnDetails(turn));
+  return row;
+}
+
+/** Show a conversation's recorded turns in the chat, as after a reload or Continue. */
+export function showConversation(session) {
+  transcript.replaceChildren(...(session?.turns ?? []).map(recordedRow));
+  renderTranscriptState();
+  transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
 }
 
 function sourceList(sources) {
@@ -305,7 +321,7 @@ export function renderMemories() {
     const card = document.createElement("figure");
     card.className = "memory-card";
     const photo = document.createElement("img");
-    photo.src = entry.image;
+    if (entry.image) photo.src = entry.image;
     photo.alt = entry.caption;
     photo.loading = "lazy";
     const label = document.createElement("h3");
@@ -370,12 +386,7 @@ export function syncHistoryView() {
     pastChatDate.textContent = sessionDate(session);
     pastChatDate.dateTime = new Date(session.startedAt).toISOString();
     pastChatEmpty.hidden = session.turns.length > 0;
-    pastChatTurns.replaceChildren(...session.turns.map((turn) => {
-      const { row, line } = transcriptRow(turn.role);
-      line.textContent = turn.text;
-      row.append(...turnDetails(turn));
-      return row;
-    }));
+    pastChatTurns.replaceChildren(...session.turns.map(recordedRow));
     pastChatTurns.parentElement.scrollTop = 0;
     pastChatTitle.focus({ preventScroll: true });
   } else if (wasOpen && !chat.hidden) {
@@ -453,6 +464,17 @@ export function setSidebar(open) {
 openSidebar.addEventListener("click", () => setSidebar(true));
 pastChatMenu.addEventListener("click", () => setSidebar(true));
 backToChat.addEventListener("click", showChat);
+pastChatContinue.addEventListener("click", () => {
+  const session = selectedSession();
+  if (!session) return;
+  // Ends a call on the conversation open now and clears the composer, then picks this one up.
+  hooks.resetConversation();
+  continueConversation(session);
+  showConversation(session);
+  history.replaceState(null, "", "#chat");
+  syncHistoryView();
+  message.focus();
+});
 pastChatDelete.addEventListener("click", () => {
   const session = selectedSession();
   if (session) deleteSession(session);

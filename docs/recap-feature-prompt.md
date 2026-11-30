@@ -25,7 +25,7 @@ A working prototype of this pipeline already exists as a Python script (`travel-
 
 ## How the repo works today (read these before writing code)
 
-- **Scrapbook.** `web/app.js` keeps memories in `localStorage` (`sidekick.scrapbook`) as `{label, caption, image, time}`, where `image` is a JPEG data URL.
+- **Scrapbook.** `web/store.js` keeps memories in `localStorage` (`sidekick.scrapbook`) as `{id, label, caption, time}`, with each photo (a JPEG data URL) in IndexedDB (`sidekick` database, `photos` store, keyed by `id`).
   - `syncMemory()` also POSTs each one to `POST /memories` in `server/index.js`.
   - That route writes `trip/<timestamp>-<slug>.jpg` and appends to `trip/trip_log.json`, with the file's date set to the capture time.
   - Recap reads from here.

@@ -333,7 +333,7 @@ export async function sendText(text) {
     const result = await response.json();
     if (!response.ok || !result.text) throw new Error(result.error || "Sidekick could not reply. Try again.");
     if (textRequest !== request) return;
-    if (result.memory && photo) addMemory({ ...result.memory, image: photo }, source);
+    if (result.memory && photo) void addMemory({ ...result.memory, image: photo }, source);
     if (result.book && conversation.book?.id === result.book.id) conversation.book = null;
     addTranscript("assistant", result.text, result);
     const reply = recordTurn(conversation, "assistant", result.text, result);
