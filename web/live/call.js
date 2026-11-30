@@ -337,7 +337,7 @@ async function runTools(call, turn, items) {
     if (tool.state === "running") Object.assign(tool, { state: "done", output });
   }));
   if (currentCall !== call || turn.phase === "superseded") return;
-  for (const [callId, { output }] of turn.tools) sendToolOutput(call, callId, output);
+  for (const { call_id } of items) sendToolOutput(call, call_id, turn.tools.get(call_id).output);
   Object.assign(turn, { owes: true, phase: "thinking" });
   step(call);
 }

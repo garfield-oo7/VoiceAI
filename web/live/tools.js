@@ -7,6 +7,17 @@ import { currentCall } from "./transport.js";
 
 const LOOKUP_TIMEOUT_MS = 12_000;
 
+/** AbortSignal.any, which Safari before 17.4 and Chrome before 116 lack. */
+function anySignal(signals) {
+  if (AbortSignal.any) return AbortSignal.any(signals);
+  const any = new AbortController();
+  for (const signal of signals) {
+    if (signal.aborted) any.abort(signal.reason);
+    else signal.addEventListener("abort", () => any.abort(signal.reason), { once: true });
+  }
+  return any.signal;
+}
+
 function saveMemory({ label, caption }) {
   if (typeof label !== "string" || typeof caption !== "string" || !label.trim() || !caption.trim()) {
     return { error: "A label and caption are required" };
@@ -65,7 +76,7 @@ async function lookupInfo(turn, signal, query) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query: query.slice(0, 500) }),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(LOOKUP_TIMEOUT_MS)]),
+      signal: anySignal([signal, AbortSignal.timeout(LOOKUP_TIMEOUT_MS)]),
     });
     const result = await response.json();
     if (!response.ok || !result.answer) return { error: result.error || "Could not look that up right now." };
@@ -79,7 +90,7 @@ async function lookupInfo(turn, signal, query) {
 
 /** Run one tool call for `turn`; it stops when the call ends or the turn is superseded. */
 export async function runTool(call, turn, item) {
-  const signal = AbortSignal.any([call.abort.signal, turn.abort.signal]);
+  const signal = anySignal([call.abort.signal, turn.abort.signal]);
   try {
     const args = JSON.parse(item.arguments);
     switch (item.name) {
