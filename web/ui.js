@@ -133,7 +133,10 @@ let transcriptOpen = false;
 export function renderCallView() {
   const live = Boolean(currentCall);
   if (!live) transcriptOpen = false;
-  stage.dataset.view = live && !transcriptOpen ? "captions" : "transcript";
+  const view = live && !transcriptOpen ? "captions" : "transcript";
+  // A view change (opening the transcript, or the call ending) shows the newest line.
+  if (stage.dataset.view !== view) requestAnimationFrame(() => { transcriptPanel.scrollTop = transcriptPanel.scrollHeight; });
+  stage.dataset.view = view;
   stage.dataset.captions = captionsOn ? "on" : "off";
   callViews.hidden = !live;
   captionsToggle.setAttribute("aria-pressed", String(captionsOn));
@@ -148,7 +151,6 @@ captionsToggle.addEventListener("click", () => {
 transcriptToggle.addEventListener("click", () => {
   transcriptOpen = !transcriptOpen;
   renderCallView();
-  if (transcriptOpen) transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
 });
 
 /** What a turn shows under its text: attachments, sources, a book card, and (live only) answer chips. */

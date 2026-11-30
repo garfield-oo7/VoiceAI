@@ -357,7 +357,8 @@ function handleEvent(call, event) {
         call.heard = turn;
       }
       const row = call.lines.get(event.item_id)?.parentElement;
-      if (!row || row.hasAttribute("data-live")) addTranscript("user", event.delta, { lines: call.lines, id: event.item_id, append: true, partial: true });
+      // A dropped candidate shows no row unless its final caption counts ("Um." would flash under the answer).
+      if (turn.phase !== "dropped" && (!row || row.hasAttribute("data-live"))) addTranscript("user", event.delta, { lines: call.lines, id: event.item_id, append: true, partial: true });
       holdCandidate(call, turn);
       break;
     }
