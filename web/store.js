@@ -23,8 +23,11 @@ export let activeConversation = sessions.find(({ id }) => id === readActive()) ?
  * is loaded, `shared` once the user put it in the Library.
  */
 export let memories = loadMemories();
-/** False when IndexedDB cannot be used: the scrapbook then keeps its photos inline, as before. */
-let photoDb = true;
+/**
+ * True once the photo store is open and the old inline photos have moved into it; until then, and when IndexedDB
+ * cannot be used, the scrapbook keeps its photos inline, as before.
+ */
+let photoDb = false;
 let photoDbOpen = null;
 const photosReady = loadPhotos();
 
@@ -114,8 +117,10 @@ function photoTransaction(mode, use) {
 async function loadPhotos() {
   const inline = memories.filter(({ image }) => image);
   try {
+    if (inline.length) await photoTransaction("readwrite", (store) => inline.map(({ id, image }) => store.put(image, id)));
+    else await photoTransaction("readonly", () => []);
+    photoDb = true;
     if (inline.length) {
-      await photoTransaction("readwrite", (store) => inline.map(({ id, image }) => store.put(image, id)));
       saveMemories();
       for (const memory of [...inline].reverse()) void syncMemory(memory);
     }
@@ -132,8 +137,8 @@ async function loadPhotos() {
   hooks.renderMemories?.();
 }
 
-function saveMemories() {
-  const entries = photoDb ? memories.map(({ image, ...entry }) => entry) : memories;
+function saveMemories(list = memories) {
+  const entries = photoDb ? list.map(({ image, ...entry }) => entry) : list;
   localStorage.setItem(SCRAPBOOK_KEY, JSON.stringify(entries));
 }
 
@@ -150,30 +155,47 @@ export async function syncMemory(memory) {
   }
 }
 
-/** Keep a memory in the scrapbook. Resolves (never rejects) once it is stored, or with `persisted: false`. */
+/**
+ * Keep a memory in the scrapbook. Resolves (never rejects) once it is stored, or with `persisted: false` and the
+ * scrapbook as it was. Its photo goes in first, then the list; the photo of a memory pushed out goes only after that.
+ */
 export async function addMemory(memory, source) {
   const { image, label, caption, time } = memory;
   await photosReady;
   const entry = { id: newId(), label, caption, time, source, image };
-  const dropped = [entry, ...memories].slice(MAX_MEMORIES);
-  memories = [entry, ...memories].slice(0, MAX_MEMORIES);
-  hooks.renderMemories();
   try {
-    if (photoDb) {
-      await photoTransaction("readwrite", (store) => [store.put(image, entry.id), ...dropped.map(({ id }) => store.delete(id))]);
+    if (photoDb) await photoTransaction("readwrite", (store) => [store.put(image, entry.id)]);
+    const kept = [entry, ...memories];
+    saveMemories(kept.slice(0, MAX_MEMORIES));
+    memories = kept.slice(0, MAX_MEMORIES);
+    const evicted = kept.slice(MAX_MEMORIES);
+    if (photoDb && evicted.length) {
+      photoTransaction("readwrite", (store) => evicted.map(({ id }) => store.delete(id)))
+        .catch((error) => console.warn("Could not remove an old scrapbook photo.", error));
     }
-    saveMemories();
+    hooks.renderMemories();
     return { saved: true, label, time };
   } catch (error) {
     console.warn("Could not store scrapbook.", error);
+    if (photoDb) photoTransaction("readwrite", (store) => [store.delete(entry.id)]).catch(() => {});
     return { saved: true, persisted: false, label, time };
   }
 }
 
-export function markShared(memory) {
+/**
+ * Mark a memory shared to the Library. Only its flag changes in the list as stored now, so a tab opened earlier never
+ * writes back its older list over memories another tab saved since.
+ */
+export async function markShared(memory) {
   memory.shared = true;
+  await photosReady;
   try {
-    saveMemories();
+    const stored = JSON.parse(localStorage.getItem(SCRAPBOOK_KEY));
+    const entry = Array.isArray(stored) && stored.find((item) => item?.id === memory.id ||
+      (!item?.id && item?.time === memory.time && item?.label === memory.label));
+    if (!entry) return;
+    entry.shared = true;
+    localStorage.setItem(SCRAPBOOK_KEY, JSON.stringify(stored));
   } catch (error) {
     console.warn("Could not store scrapbook.", error);
   }
