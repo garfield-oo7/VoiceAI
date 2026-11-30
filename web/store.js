@@ -207,12 +207,18 @@ function newSession() {
   return { id: newId(), startedAt: Date.now(), title: "", turns: [] };
 }
 
-/** Change a recorded turn's text, or remove the turn when no text is left. */
+/**
+ * Change a recorded turn's text, or remove the turn when no text is left; a conversation left with no turns leaves the
+ * history until its next turn. A title taken from the turn follows it.
+ */
 export function amendTurn(session, turn, text) {
   const index = session.turns.indexOf(turn);
   if (index < 0) return;
+  if (session.title && session.title === turn.text.slice(0, 40)) session.title = "";
   if (text.trim()) turn.text = text.trim();
   else session.turns.splice(index, 1);
+  if (!session.title) session.title = session.turns.find(({ role }) => role === "user")?.text.slice(0, 40) ?? "";
+  if (!session.turns.length) sessions = sessions.filter((item) => item !== session);
   saveHistory();
 }
 
@@ -225,7 +231,7 @@ export function recordTurn(session, role, text, { sources, attachments: shared, 
     ...(book?.id ? { book: { id: book.id } } : {}),
     ...(confirm === true ? { confirm } : {}),
   };
-  if (!session.turns.length) sessions.unshift(session);
+  if (!sessions.includes(session)) sessions.unshift(session);
   session.turns.push(turn);
   if (!session.title && role === "user") session.title = turn.text.slice(0, 40);
   saveHistory();

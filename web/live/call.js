@@ -43,30 +43,31 @@ export function connectCall({ shareWithCall }) {
 }
 
 function captureForChannel(call) {
-  const dataChannelLimit = call.peer.sctp?.maxMessageSize || 65_536;
+  const dataChannelLimit = call.peer?.sctp?.maxMessageSize || 65_536;
   return captureFrame(Math.min(dataChannelLimit, 131_072) - 512);
 }
 
-/** The camera view as the user finished speaking, kept on the turn until its reply is asked for. */
+/**
+ * The camera view as the user finished speaking, kept on the turn until its reply is asked for, with the preview it
+ * came from: `{ image, source, preview }`, `image` null when there was nothing to see.
+ */
 function captureTurnFrame(call, turn) {
+  turn.frame = { image: null, source: camera?.source, preview: camera };
   try {
-    turn.frame = captureForChannel(call);
+    turn.frame.image = captureForChannel(call);
   } catch (error) {
     console.warn("Could not capture a frame for this voice turn.", error);
   }
 }
 
+/** Send the turn's frame once. A frame from a preview since turned off or switched is dropped for the view as it is now. */
 function sendFrame(call, turn) {
-  try {
-    if (turn.frame === undefined) captureTurnFrame(call, turn);
-    const imageUrl = turn.frame;
-    if (imageUrl && sendConversationItem(call, "user", [{ type: ITEM.image, image_url: imageUrl }])) {
-      flashShutter();
-      turn.frameOut = { image: imageUrl, source: camera.source };
-      showTurnFrame(call, turn);
-    }
-  } catch (error) {
-    console.warn("Could not capture a frame for this voice turn.", error);
+  if (turn.frame?.preview !== camera) captureTurnFrame(call, turn);
+  const frame = turn.frame;
+  if (frame.image && sendConversationItem(call, "user", [{ type: ITEM.image, image_url: frame.image }])) {
+    flashShutter();
+    turn.frameOut = frame;
+    showTurnFrame(call, turn);
   }
 }
 
@@ -210,10 +211,13 @@ function drop(call, turn) {
   removeLiveRow(call.lines, turn.userItemId);
 }
 
-/** (Re)start the candidate's hold timer; `always` keeps it running even when the words so far count. */
-function holdCandidate(call, turn, always = false) {
+/**
+ * (Re)start the candidate's hold timer. One still talking holds while its words so far do not count yet; one that has
+ * stopped always holds, until it settles (a lone streamed word waits for its final caption, which may never come).
+ */
+function holdCandidate(call, turn) {
   clearTimeout(turn.holdTimer);
-  if (call.heard !== turn || (!always && heardSpeech(call, turn.caption))) return;
+  if (call.heard !== turn || (!turn.stopped && heardSpeech(call, saidSoFar(turn)))) return;
   turn.holdTimer = setTimeout(() => {
     if (call.heard !== turn) return;
     drop(call, turn);
@@ -238,6 +242,27 @@ function settle(call, turn) {
   if (turn.origin !== "voice" || call.heard !== turn || !turn.stopped || !heardSpeech(call, saidSoFar(turn))) return;
   turn.owes = true;
   accept(call, turn);
+  if (!turn.record) recordUser(call, turn, saidSoFar(turn));
+}
+
+/**
+ * Keep the user's words of a voice turn on the record: from the moment it is accepted (the streamed words), so a
+ * reconnect replays the question, then as its final caption. Empty text takes the record away, as its row goes.
+ */
+function recordUser(call, turn, text) {
+  if (turn.record) amendTurn(call.conversation, turn.record, text);
+  else turn.record = recordTurn(call.conversation, "user", text);
+  if (!text.trim()) turn.record = null;
+}
+
+/**
+ * A dropped candidate heard again (more words, or its final caption). It comes back only while no newer turn has been
+ * accepted: once one has, the dropped candidate is behind it and never takes the reply back.
+ */
+function revive(call, turn, phase) {
+  if (turn.origin !== "voice" || turn.phase !== "dropped" || (call.turn && call.turn.id > turn.id)) return false;
+  turn.phase = phase;
+  return true;
 }
 
 /** The only sender of response.create. */
@@ -441,7 +466,7 @@ function handleEvent(call, event) {
       if (turn.phase === "hearing") turn.phase = "settling";
       captureTurnFrame(call, turn);
       settle(call, turn);
-      holdCandidate(call, turn, true);
+      holdCandidate(call, turn);
       break;
     }
     case EVENT.committed: {
@@ -459,10 +484,7 @@ function handleEvent(call, event) {
       if (!turn || !event.delta || call.mic.guardedItems.has(event.item_id)) break;
       turn.caption += event.delta;
       // Words while the speech is still going: a candidate dropped for its silence is being heard again.
-      if (turn.origin === "voice" && turn.phase === "dropped" && !turn.stopped && !call.heard) {
-        turn.phase = "hearing";
-        call.heard = turn;
-      }
+      if (!turn.stopped && !call.heard && revive(call, turn, "hearing")) call.heard = turn;
       const row = call.lines.get(event.item_id)?.parentElement;
       // A dropped candidate shows no row unless its final caption counts ("Um." would flash under the answer).
       if (turn.phase !== "dropped" && (!row || row.hasAttribute("data-live"))) {
@@ -488,6 +510,7 @@ function handleEvent(call, event) {
       if (!real) {
         if (call.heard === turn) drop(call, turn);
         removeLiveRow(call.lines, event.item_id);
+        recordUser(call, turn, "");
         break;
       }
       // The words are final and count: the candidate now waits only for its speech to stop, not on its hold.
@@ -495,11 +518,11 @@ function handleEvent(call, event) {
       clearAnswerChips();
       addTranscript("user", event.transcript, { lines: call.lines, id: event.item_id });
       showTurnFrame(call, turn);
-      recordTurn(call.conversation, "user", event.transcript);
-      // A caption later than the candidate's wait still counts. When a newer candidate (a cough) dropped it, it is
-      // accepted now, and the newer one still holds its reply until that one counts too or is dropped.
-      if (turn.origin === "voice" && turn.phase === "dropped") {
-        turn.phase = "settling";
+      recordUser(call, turn, event.transcript);
+      // A caption later than the candidate's wait still counts, unless a newer turn was accepted meanwhile. When a
+      // newer candidate (a cough) dropped it, it is accepted now, and the newer one still holds its reply until that
+      // one counts too or is dropped.
+      if (revive(call, turn, "settling")) {
         if (call.heard) {
           turn.owes = true;
           accept(call, turn);
@@ -513,6 +536,7 @@ function handleEvent(call, event) {
       const turn = call.items.get(event.item_id);
       if (call.heard === turn) drop(call, turn);
       removeLiveRow(call.lines, event.item_id);
+      if (turn) recordUser(call, turn, "");
       break;
     }
     case EVENT.assistantDelta:
@@ -861,6 +885,9 @@ function unlink(call, { lost = false, suspend = false } = {}) {
   const { peer, channel } = call;
   if (lost) {
     const turn = call.turn;
+    // Words already on the record stay as a finished row: the replay sends them.
+    const row = turn?.record && call.lines.get(turn.userItemId)?.parentElement;
+    if (row?.hasAttribute("data-live")) addTranscript("user", turn.record.text, { lines: call.lines, id: turn.userItemId });
     const owed = unfinished(turn) && (turn.phase === "searching" || call.conversation.turns.at(-1)?.role === "user");
     supersede(call, turn);
     if (owed) call.queue.unshift(newTurn(call, "resume"));
@@ -941,6 +968,8 @@ export function resumeCall() {
  * the camera view as it was sent, and owes a reply. `record` is the turn chat.js already recorded, shown in `row`.
  */
 export function sendTyped(call, record, row) {
+  // Speech held on the talk key goes in first, so the typed turn's reply answers both.
+  if (call.mic.held) release(call, true);
   drop(call, call.heard);
   call.queue = call.queue.filter(({ origin }) => origin !== "greeting");
   const turn = Object.assign(newTurn(call, "typed"), { userText: record.text, row });
@@ -966,6 +995,12 @@ export function beginTalking() {
 export function endTalking(commit) {
   const call = currentCall;
   if (!call?.mic.ptt || !call.mic.held) return;
+  release(call, commit);
+  step(call);
+}
+
+/** Let go of the talk key: the speech is committed and owes its reply, or (too short, or not committed) dropped. */
+function release(call, commit) {
   call.mic.held = false;
   applyMic(call);
   const turn = call.turn;
@@ -980,5 +1015,4 @@ export function endTalking(commit) {
   } else {
     drop(call, turn);
   }
-  step(call);
 }
