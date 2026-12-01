@@ -2,12 +2,10 @@ declare namespace Cloudflare {
   interface Env {
     OPENAI_API_KEY?: string;
     OPENAI_REALTIME_MODEL?: string;
-    OPENAI_TEXT_MODEL?: string;
-    OPENAI_DETAILED_MODEL?: string;
-    OPENAI_MAX_MODEL?: string;
-    ELEVENLABS_API_KEY?: string;
-    ELEVENLABS_VOICE_ID?: string;
-    ELEVENLABS_MODEL?: string;
+    /** When the open week ends: an ISO date-time. See worker/open-week.ts. */
+    OPEN_UNTIL?: string;
+    /** Local preview only: a stand-in for the OpenAI API, for testing its failures. */
+    OPENAI_BASE_URL?: string;
     DB?: D1Database;
     BUCKET?: R2Bucket;
   }
