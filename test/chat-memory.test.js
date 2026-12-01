@@ -96,6 +96,25 @@ test("exclusion cuts replay in the source and its consumers while independent ch
   assert.deepEqual(memory.replay(quoted, "consumer"), []);
 });
 
+test("an import can affect legacy answers only after its user text becomes available for recall", async () => {
+  const { memory, chats } = await fixture();
+  chats[0].turns[0].memoryEligibleAt = 6;
+  const older = { role: "assistant", text: "Three eggs", at: 4 };
+  const later = { role: "assistant", text: "Her name is Mia", at: 7 };
+  await memory.change("exclude", "a");
+  assert.deepEqual(memory.replay([older], "recipe"), [older]);
+  assert.deepEqual(memory.replay([later], "consumer"), []);
+});
+
+test("a replayed answer keeps its sources when recall is paused", async () => {
+  const { memory } = await fixture();
+  await memory.change("toggle", null, false);
+  const sources = new Set();
+  memory.trackReplay([{ role: "assistant", memorySources: ["a"], at: 4 }], sources);
+  await memory.change("exclude", "a");
+  assert.ok(memory.lostSource(sources));
+});
+
 test("opening older memory with an exclusion establishes its missing replay cutoff once", async () => {
   const { options } = await fixture();
   const key = "sidekick.chatMemory";
