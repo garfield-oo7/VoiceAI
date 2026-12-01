@@ -6,7 +6,7 @@ import { serverRoute } from "./routes";
 
 const worker = {
   fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext<{ CONNECTORS?: ConnectorBinding }>) {
-    // Sites has no Cron Trigger, so every request the worker serves also hangs up the calls whose paid time ran out.
+    // Sites has no Cron Trigger, so every request the worker serves also hangs up the calls whose pages stopped reporting in.
     ctx.waitUntil(sweep(env).catch((error) => {
       console.error("Could not sweep voice calls", error instanceof Error ? error.message : "Unknown error");
     }));

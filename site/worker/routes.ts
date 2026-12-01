@@ -1,5 +1,5 @@
 // The Site's server routes and the checks every one of them passes first.
-import { chat, getWeather, heartbeat, lookupRoute, me, sessionConfig, startSession } from "./live-routes";
+import { chat, endSession, getWeather, heartbeat, lookupRoute, me, sessionConfig, startSession } from "./live-routes";
 import { refusal, visitor, weekState } from "./open-week";
 
 type Route = {
@@ -15,6 +15,7 @@ const ROUTES: Record<string, Route> = {
   "/session": { method: "POST", signedIn: true, handle: startSession },
   "/session/config": { method: "POST", signedIn: true, handle: sessionConfig },
   "/session/heartbeat": { method: "POST", signedIn: true, handle: heartbeat },
+  "/session/end": { method: "POST", signedIn: true, handle: endSession },
   "/weather": { method: "GET", signedIn: true, handle: getWeather },
   "/api/lookup": { method: "POST", signedIn: true, handle: lookupRoute },
   "/api/chat": { method: "POST", signedIn: true, handle: chat },
@@ -46,7 +47,7 @@ async function serve(route: Route, request: Request, env: Cloudflare.Env) {
     if (state !== "open") return refusal(state);
     return await route.handle(request, env, user);
   } catch (error) {
-    // Fail closed: when the limits cannot be read (no D1, a D1 error), nothing spends.
+    // Fail closed: when the week's state cannot be read (no D1, a D1 error), nothing spends.
     console.error("Site route failed", new URL(request.url).pathname, error instanceof Error ? error.message : "Unknown error");
     return Response.json({ error: "Sidekick is unavailable right now. Please try again later." }, { status: 503 });
   }
