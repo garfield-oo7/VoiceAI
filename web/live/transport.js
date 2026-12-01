@@ -113,9 +113,18 @@ export function sendConversationItem(call, role, content) {
   });
 }
 
-/** An error whose message is already words a person can act on. */
-function plain(message) {
-  return Object.assign(new Error(message), { plain: true });
+/** An error whose message is already words a person can act on; a `final` one is not worth retrying. */
+export function plain(message, { final = false } = {}) {
+  return Object.assign(new Error(message), { plain: true, final });
+}
+
+/**
+ * Why voice is over for this page, from a server that said so and asked not to retry (a daily limit, or Sidekick
+ * closed or paused), or null. While it is set, no session is minted ahead.
+ */
+export let voiceRefused = null;
+export function refuseVoice(message) {
+  voiceRefused = message;
 }
 
 /** What went wrong starting or keeping a call, in words a person can act on. */
@@ -154,6 +163,10 @@ async function mintSession(options, signal) {
   });
   const body = await response.json().catch(() => ({}));
   if (response.ok && body.value) return body;
+  if (body.final && body.error) {
+    refuseVoice(body.error);
+    throw plain(body.error, { final: true });
+  }
   throw plain(response.status === 503 ? "Voice isn't set up on this server yet." : "Sidekick couldn't start a voice session. Tap Retry.");
 }
 
@@ -162,6 +175,7 @@ let warm = null;
 
 /** Mint a session ahead for `options`, unless a fresh one for them is already held or on its way. */
 export function warmSession(options) {
+  if (voiceRefused) return;
   const key = JSON.stringify(options);
   if (warm?.key === key && Date.now() < warm.usableUntil) return;
   const entry = { key, usableUntil: Infinity, session: mintSession(options) };
@@ -233,7 +247,9 @@ export async function openPeer(call, { options, signal, onMessage, onTrack, onLo
   const negotiated = (async () => {
     const offer = await peer.createOffer();
     await peer.setLocalDescription(offer);
-    const { value } = await session;
+    const { value, heartbeat } = await session;
+    // A server that counts voice time asks the live call to report in every `heartbeat` seconds.
+    call.heartbeatSeconds = heartbeat;
     const answer = await fetch(API.calls, {
       method: "POST",
       body: offer.sdp,

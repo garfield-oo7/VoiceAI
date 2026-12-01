@@ -372,11 +372,13 @@ attachInput.addEventListener("change", () => {
   attachInput.value = "";
   message.focus();
 });
+/** Files can be attached: not in the demo, nor where the host leaves attachments out (app.js sets data-hide). */
+const canAttach = () => !demo && !document.documentElement.dataset.hide?.split(" ").includes("attach");
 composer.addEventListener("dragover", (event) => {
-  if (!demo && event.dataTransfer?.types.includes("Files")) event.preventDefault();
+  if (canAttach() && event.dataTransfer?.types.includes("Files")) event.preventDefault();
 });
 composer.addEventListener("drop", (event) => {
-  if (demo || !event.dataTransfer?.files.length) return;
+  if (!canAttach() || !event.dataTransfer?.files.length) return;
   event.preventDefault();
   addFiles([...event.dataTransfer.files]);
 });

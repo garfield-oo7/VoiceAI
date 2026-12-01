@@ -1,17 +1,21 @@
+import { api } from "./auth.js";
 const endpoint = "/library";
 const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: "full" });
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
+/** Resolves true once the image is in the Library. */
 export async function uploadLibraryImage(entry) {
   try {
-    const response = await fetch(endpoint, {
+    const response = await api(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(entry),
     });
     if (!response.ok) throw new Error("HTTP " + response.status);
+    return true;
   } catch (error) {
     console.warn("Could not add image to the Library.", error);
+    return false;
   }
 }
 
@@ -86,7 +90,7 @@ export function setupLibrary({ chat, setSidebar }) {
     state.pending = (async () => {
       try {
         const query = state.cursor ? "?" + new URLSearchParams({ cursor: state.cursor }) : "";
-        const response = await fetch(endpoint + query, { signal: state.abort.signal });
+        const response = await api(endpoint + query, { signal: state.abort.signal });
         if (!response.ok) throw new Error("HTTP " + response.status);
         const { items, nextCursor } = await response.json();
         if (view !== state) return;

@@ -19,12 +19,15 @@ const hooks = {};
  * the memories only in memory, so the browser drops them with the tab.
  */
 let device = true;
+/** Who signed in: "owner", "guest", "visitor" or "open". */
+let kind = null;
 let saved = null;
 
 /** Called once the page may reach the server and knows who signed in. Loading photos also syncs old-format memories to
  * the trip folder. */
-export function connectStore({ renderHistory, renderMemories, kind }) {
+export function connectStore({ renderHistory, renderMemories, kind: signedInAs }) {
   Object.assign(hooks, { renderHistory, renderMemories });
+  kind = signedInAs;
   device = kind !== "guest";
   try {
     saved = device ? localStorage : sessionStorage;
@@ -162,9 +165,9 @@ function saveMemories(list = memories) {
   localStorage.setItem(SCRAPBOOK_KEY, JSON.stringify(entries));
 }
 
-/** Send a memory to the owner's trip folder. A guest's never leave their tab. */
+/** Send a memory to the owner's trip folder. Anyone else's stay on their device (a guest's, in their tab). */
 export async function syncMemory(memory) {
-  if (!device) return;
+  if (kind !== "owner") return;
   try {
     const response = await api("/memories", {
       method: "POST",

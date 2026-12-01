@@ -8,11 +8,13 @@ import { finishSpeech, followSpeech, heardWords, listenSpeech, renderSpeech, spe
 import { cue, measureLevel, render, setStatus, startLevels, stopLevels } from "./stage.js";
 import { runTool } from "./tools.js";
 import {
-  audioUnlock, currentCall, EVENT, ITEM, openMic, openPeer, plainError, playSpeaker, refreshSoundOutputs, send,
-  sendConversationItem, setCurrentCall, speaker, warmSession,
+  audioUnlock, currentCall, EVENT, ITEM, openMic, openPeer, plainError, playSpeaker, refreshSoundOutputs, refuseVoice,
+  send, sendConversationItem, setCurrentCall, speaker, voiceRefused, warmSession,
 } from "./transport.js";
 
 const MIC_RESUME_DELAY_MS = 400;
+/** A time report that failed to arrive is sent again after this long. */
+const METER_RETRY_SECONDS = 5;
 /** A mic that takes longer than this to arrive is waiting on the browser's permission prompt. */
 const MIC_PROMPT_MS = 300;
 /**
@@ -681,6 +683,7 @@ export function stopCall(message = "Stopped", state = "idle", { retry = false } 
   for (const id of [...call.lines.keys()]) removeLiveRow(call.lines, id);
   finishSpeech(call);
   clearTimeout(call.micResumeTimer);
+  clearTimeout(call.meterTimer);
   call.channel?.close();
   call.peer?.close();
   stopTracks(call.micStream);
@@ -709,12 +712,43 @@ function failCall(call, error) {
   if (currentCall !== call) return;
   if ((unfinished(call.turn) && call.turn.owes) || call.queue.length) owing.add(call.conversation);
   console.warn("Voice call failed.", error);
-  stopCall(plainError(error), "error", { retry: true });
+  stopCall(plainError(error), "error", { retry: !error?.final });
+}
+
+/**
+ * Report a live call's time to a server that counts it (the Site asks for this when it mints the session). Each
+ * report pays for the time until the next; a refusal (today's voice time is used up, or Sidekick closed) ends the call.
+ * A report that fails to arrive is sent again shortly.
+ */
+function startMeter(call) {
+  call.metered = true;
+  const report = async () => {
+    let next = METER_RETRY_SECONDS;
+    try {
+      const response = await api(API.heartbeat, { method: "POST", signal: call.abort.signal });
+      const body = await response.json().catch(() => ({}));
+      if (body.final && body.error) {
+        refuseVoice(body.error);
+        if (currentCall === call) stopCall(body.error, "error");
+        return;
+      }
+      if (response.ok && body.grantedSeconds > 0) next = body.grantedSeconds;
+    } catch (error) {
+      if (call.abort.signal.aborted) return;
+      console.warn("Could not report the call's time.", error);
+    }
+    if (currentCall === call) call.meterTimer = setTimeout(report, next * 1000);
+  };
+  void report();
 }
 
 export async function startCall() {
   if (!navigator.mediaDevices?.getUserMedia || !window.RTCPeerConnection) {
     setStatus("Open Sidekick over HTTPS in a browser with microphone access.", "error");
+    return;
+  }
+  if (voiceRefused) {
+    setStatus(voiceRefused, "error");
     return;
   }
 
@@ -825,6 +859,7 @@ async function connect(call, { fresh = false } = {}) {
     throw new Error("The voice connection closed while connecting");
   }
   call.link = "live";
+  if (call.heartbeatSeconds && !call.metered) startMeter(call);
   reconcileSettings(call);
   if (!call.wasLive) {
     call.wasLive = true;
@@ -977,7 +1012,7 @@ async function relink(call, { lost = false } = {}) {
       console.warn("Could not reconnect the voice call.", error);
       call.channel?.close();
       call.peer?.close();
-      if (i === RETRY_MS.length - 1) failCall(call, error);
+      if (error.final || i === RETRY_MS.length - 1) return failCall(call, error);
     }
   }
 }

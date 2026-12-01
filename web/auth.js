@@ -5,6 +5,9 @@
 // page's memory, never in storage a browser could restore, and goes in X-OpenAI-Key only on the routes that spend it.
 // The guest's cookie names a session the server wipes once the tab leaves; a page loaded while it is still alive asks
 // for the key again.
+//
+// On the ChatGPT Site, a visitor signs in with ChatGPT instead: the Site's /api/auth/me gives the sign-in and sign-out
+// links and the controls it leaves out, or says Sidekick is closed.
 const ME = new URL("api/auth/me", import.meta.url);
 const OWNER = new URL("api/auth/owner", import.meta.url);
 const GUEST = new URL("api/auth/guest", import.meta.url);
@@ -22,10 +25,13 @@ const MESSAGES = {
   key_rejected: "OpenAI didn't accept your key. Sign in again with a working key.",
   signed_out: "You've been signed out. Sign in again to carry on.",
   key_needed: "Your guest session is still open. Enter your OpenAI key to carry on.",
+  signin_required: "Sign in with ChatGPT to carry on.",
 };
 
-/** "owner", "guest", "open" (a host with no sign-in, such as the Site build), or null until known. */
+/** "owner", "guest", "visitor" (signed in with ChatGPT on the Site), "open" (a host with no sign-in), or null. */
 export let signedInAs = null;
+/** The rest of /api/auth/me's answer: on the Site, { signIn } or { signOut, hide: [names] }, or { closed: notice }. */
+export let access = {};
 let memoryKey = "";
 let reopening = null;
 try {
@@ -39,14 +45,15 @@ function keepKey(key) {
 }
 
 /**
- * "owner", "guest", or null when this device is not signed in. Any answer that is not this server's JSON (the Site
- * build has no /api/auth/me) means there is no sign-in here: "open".
+ * "owner", "guest", "visitor", or null when this device is not signed in. Any answer that is not this server's JSON
+ * means there is no sign-in here: "open".
  */
 async function whoAmI() {
   const response = await fetch(ME, { cache: "no-store" });
   const body = await response.json().catch(() => null);
   if (!response.ok || !body || typeof body !== "object" || !("kind" in body)) return "open";
-  return ["owner", "guest"].includes(body.kind) ? body.kind : null;
+  access = body;
+  return ["owner", "guest", "visitor"].includes(body.kind) ? body.kind : null;
 }
 
 /** Start (or, after a wipe, start again) a guest session on `key`. Resolves the server's error, or null. */
@@ -123,9 +130,11 @@ export function leaving() {
 
 /** Sign this device out; a guest's session and everything it made are deleted now. */
 export async function signOut() {
+  try { sessionStorage.clear(); } catch {}
+  // Signing out of ChatGPT is a top-level navigation to the Site's own route.
+  if (access.signOut) return location.assign(access.signOut);
   await fetch(SIGN_OUT, { method: "POST" }).catch(() => {});
   keepKey("");
-  try { sessionStorage.clear(); } catch {}
   location.replace(HOME.pathname);
 }
 
@@ -143,7 +152,7 @@ export async function gate() {
     signedInAs = null;
     reason ??= "key_needed";
   }
-  if (signedInAs) {
+  if (signedInAs && !access.closed) {
     startHeartbeat();
     shell.hidden = false;
     return signedInAs;
@@ -151,6 +160,20 @@ export async function gate() {
   const error = document.querySelector("#gate-error");
   error.textContent = MESSAGES[reason] ?? "";
   screen.hidden = false;
+  // The Site: a closed notice, or the Sign in with ChatGPT link, in place of the passcode and key forms.
+  if (access.closed || access.signIn) {
+    for (const form of screen.querySelectorAll("form")) form.hidden = true;
+    if (access.closed) {
+      error.textContent = "";
+      document.querySelector("#gate-closed").textContent = access.closed;
+      document.querySelector("#gate-closed").hidden = false;
+    } else {
+      const chatgpt = document.querySelector("#gate-chatgpt");
+      chatgpt.querySelector("a").href = access.signIn;
+      chatgpt.hidden = false;
+    }
+    return new Promise(() => {});
+  }
   document.querySelector(reason === "key_needed" ? "#gate-key" : "#gate-passcode").focus();
   signedInAs = await new Promise((resolve) => {
     signInForm(document.querySelector("#gate-owner"), async () => {

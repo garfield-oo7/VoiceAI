@@ -5,6 +5,7 @@ export const API = {
   lookup: "api/lookup",
   session: "session",
   sessionConfig: "session/config",
+  heartbeat: "session/heartbeat",
   weather: "weather",
   frame: "frame.jpg",
   frameStatus: "frame/status",

@@ -1,4 +1,4 @@
-import { gate, leaving, signOut } from "./auth.js";
+import { access, gate, leaving, signOut } from "./auth.js";
 import { setupLibrary } from "./library.js";
 import { BRAND, demo } from "./shared.js";
 import { releaseCamera, showCameraMessage, startCamera, updateCamera, cameraRequested } from "./camera.js";
@@ -31,13 +31,16 @@ const newChat = document.querySelector("#new-chat");
 
 // Nothing below reaches the server (a warm voice session included) until this device is signed in.
 const signedInAs = await gate();
+// The controls this host leaves out (style.css hides them): on the ChatGPT Site, attachments, Create, XIAO and the Library.
+const hidden = new Set(access.hide);
+document.documentElement.dataset.hide = [...hidden].join(" ");
 
 connectStore({ renderHistory, renderMemories, kind: signedInAs });
 if (signedInAs !== "open") {
   const signOutButton = document.querySelector("#sign-out");
   signOutButton.textContent = signedInAs === "guest" ? "End guest session" : "Sign out";
   signOutButton.hidden = false;
-  signOutButton.addEventListener("click", () => void (signedInAs === "owner" ? ownerSignOut() : signOut()));
+  signOutButton.addEventListener("click", () => void (signedInAs === "guest" ? signOut() : askAndSignOut()));
 }
 if (signedInAs === "guest") {
   // The XIAO camera and the trip folder are the owner's; a guest's Library shares stay in their session.
@@ -110,7 +113,11 @@ suggestions.querySelectorAll("button").forEach((button) => {
   });
 });
 
-setupLibrary({ chat, setSidebar });
+if (hidden.has("library")) {
+  if (location.hash === "#library") history.replaceState(null, "", "#chat");
+} else {
+  setupLibrary({ chat, setSidebar });
+}
 // A reload keeps the conversation this tab was in; the next call replays it without a greeting.
 if (activeConversation && !demo) showConversation(activeConversation);
 setSidebar(false);
@@ -146,10 +153,10 @@ if (demo) {
 }
 
 /**
- * The owner signing out on a shared browser decides whether their chats and scrapbook stay on this device. Keeping
+ * Signing out on a shared browser decides whether this person's chats and scrapbook stay on this device. Keeping
  * them is the default; Escape stays signed in.
  */
-function ownerSignOut() {
+function askAndSignOut() {
   const dialog = document.querySelector("#forget-device");
   dialog.returnValue = "";
   dialog.addEventListener("close", async () => {
