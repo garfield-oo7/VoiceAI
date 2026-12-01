@@ -1,0 +1,1 @@
+ALTER TABLE `calls` ADD `hangup_claim_until` integer DEFAULT 0 NOT NULL;

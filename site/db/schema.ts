@@ -34,5 +34,6 @@ export const calls = sqliteTable("calls", {
   user: text("user").notNull(),
   day: text("day").notNull(),
   paidUntil: integer("paid_until").notNull(),
+  hangupClaimUntil: integer("hangup_claim_until").notNull().default(0),
   state: text("state", { enum: ["live", "ending", "ended"] }).notNull(),
 }, (table) => [index("calls_state_paid_until").on(table.state, table.paidUntil)]);

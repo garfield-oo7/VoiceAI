@@ -15,6 +15,9 @@ export type Call = { id: string; user: string; day: string; paidUntil: number; s
 type Verdict = "ended" | "hang up" | "renew";
 
 const LEASE_MS = CALLS.leaseSeconds * 1000;
+const HANGUP_TIMEOUT_MS = 15_000;
+// Allow the upstream timeout to settle before another worker takes over.
+const HANGUP_CLAIM_MS = HANGUP_TIMEOUT_MS + 5_000;
 const noStore = { "Cache-Control": "no-store" };
 
 /** What happens to `call` now: it has ended; it is hung up (its page stopped reporting in, or the week closed or paused); or it runs on. */
@@ -33,12 +36,12 @@ function readCall(db: D1Database, id: string) {
  * Hang up a Realtime call at OpenAI: true once it is over there (hung up now, or already gone). Hanging up a call the
  * page had just ended ran past a 5 s wait twice and once took about 5.5 s (measured 2026-12-01), so the wait is 15 s.
  */
-async function hangUpAtOpenAI(env: Cloudflare.Env, id: string) {
+async function hangUpAtOpenAI(env: Cloudflare.Env, id: string, timeout = HANGUP_TIMEOUT_MS) {
   try {
     const response = await fetch(`${openai(env)}/realtime/calls/${encodeURIComponent(id)}/hangup`, {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey(env)}` },
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(timeout),
     });
     if (response.ok || response.status === 404) return true;
     console.error("Realtime hangup failed", response.status);
@@ -48,11 +51,22 @@ async function hangUpAtOpenAI(env: Cloudflare.Env, id: string) {
   return false;
 }
 
-/** Finish a persisted end request. A duplicate hangup is safe, including after an interrupted worker invocation. */
+/** Only the current claim may finish an attempt or release it for retry. */
 async function finishHangup(env: Cloudflare.Env, id: string) {
-  if (await hangUpAtOpenAI(env, id)) {
-    await database(env).prepare("UPDATE calls SET state = 'ended' WHERE id = ? AND state = 'ending'").bind(id).run();
-  }
+  const db = database(env);
+  const now = Date.now();
+  const claimUntil = now + HANGUP_CLAIM_MS;
+  const claim = await db.prepare(
+    "UPDATE calls SET hangup_claim_until = ? WHERE id = ? AND state = 'ending' AND hangup_claim_until <= ?",
+  ).bind(claimUntil, id, now).run();
+  if (!claim.meta.changes) return;
+
+  const remaining = claimUntil - Date.now();
+  if (remaining <= 0) return;
+  const ended = await hangUpAtOpenAI(env, id, Math.min(remaining, HANGUP_TIMEOUT_MS));
+  await db.prepare(
+    "UPDATE calls SET state = ?, hangup_claim_until = 0 WHERE id = ? AND state = 'ending' AND hangup_claim_until = ?",
+  ).bind(ended ? "ended" : "ending", id, claimUntil).run();
 }
 
 async function expireCall(env: Cloudflare.Env, id: string, expiredBy?: number) {
@@ -69,8 +83,8 @@ async function sweep(env: Cloudflare.Env, now = Date.now()) {
   const week = await weekState(env, now);
   const live = week === "open" ? "(state = 'live' AND paid_until <= ?)" : "state = 'live'";
   const { results } = await database(env).prepare(
-    `SELECT id, state FROM calls WHERE ${live} OR state = 'ending'`,
-  ).bind(...(week === "open" ? [now] : [])).all<Pick<Call, "id" | "state">>();
+    `SELECT id, state FROM calls WHERE ${live} OR (state = 'ending' AND hangup_claim_until <= ?)`,
+  ).bind(...(week === "open" ? [now] : []), now).all<Pick<Call, "id" | "state">>();
   await Promise.all(results.map(({ id, state }) =>
     state === "ending" ? finishHangup(env, id) : expireCall(env, id, week === "open" ? now : undefined)));
 }
