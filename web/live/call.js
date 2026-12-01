@@ -542,8 +542,10 @@ async function watchPlaybackEnd(call) {
       output.playing = audible;
       const speech = call.speech;
       if (speech?.response === output.responseId && speech.startedAt !== null && speech.cutMs === null) {
-        if (!audible) speech.pausedAt = now;
-        else if (speech.pausedAt !== null) {
+        if (!audible) {
+          speech.pausedAt = lastAudio;
+          speech.index = -1;
+        } else if (speech.pausedAt !== null) {
           speech.startedAt += now - speech.pausedAt;
           speech.pausedAt = null;
         }
