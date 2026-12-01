@@ -855,7 +855,8 @@ async function connect(call, { fresh = false } = {}) {
     }
   }, MIC_PROMPT_MS);
   const mic = callMic(call, attempt);
-  // The peer reported lost before the call went live (it dropped while the mic prompt was up): this attempt failed.
+  // The peer was reported lost before the call went live (it dropped while the mic prompt was up). Not latched in
+  // transport.js: a peer that comes back is used, and a later drop is still reported.
   let lostEarly = false;
   const opened = openPeer(call, {
     options: call.options,
@@ -870,7 +871,7 @@ async function connect(call, { fresh = false } = {}) {
     onLost: () => {
       if (call.link === "live") return linkLost(call);
       lostEarly = true;
-      return true;
+      return false;
     },
     onPaid: (grant) => meter(call, attempt, grant),
   });
@@ -894,9 +895,9 @@ async function connect(call, { fresh = false } = {}) {
   for (const turn of call.conversation.turns.slice(-CHAT_TURNS)) sendVoiceContext(call, turn);
   await sendInterview(call);
   if (!current()) return;
-  // Lost while the mic or the interview was still coming: this attempt failed (a reconnect tries again; a first
-  // connect shows Retry).
-  if (lostEarly || call.channel.readyState !== "open" || peer.connectionState === "failed" || peer.connectionState === "closed") {
+  // Lost while the mic or the interview was still coming, and not back: this attempt failed (a reconnect tries again;
+  // a first connect shows Retry).
+  if ((lostEarly && peer.connectionState !== "connected") || call.channel.readyState !== "open" || peer.connectionState === "failed" || peer.connectionState === "closed") {
     throw plain("The voice connection dropped while connecting. Tap Retry.");
   }
   call.link = "live";
