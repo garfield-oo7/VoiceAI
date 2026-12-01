@@ -4,7 +4,7 @@ import { camera, captureFrame, flashShutter } from "../camera.js";
 import { renderVoicePill, selectedOptions } from "../settings.js";
 import { amendTurn, openConversation, recordTurn } from "../store.js";
 import { addFrameThumb, addTranscript, clearAnswerChips, removeLiveRow, renderHistory } from "../ui.js";
-import { finishSpeech, followSpeech, heardWords, listenSpeech, renderSpeech, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
+import { finishSpeech, followSpeech, heardWords, inboundAudio, listenSpeech, renderSpeech, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
 import { cue, measureLevel, render, setStatus, startLevels, stopLevels } from "./stage.js";
 import { runTool } from "./tools.js";
 import {
@@ -494,6 +494,32 @@ function finishResponse(call, response) {
   if (turn) flushTools(call, turn);
 }
 
+/** OpenAI may finish generating well before the last samples play. Recover a missing playback stop only after silence. */
+async function watchPlaybackEnd(call, output) {
+  const peer = call.peer;
+  const current = () => currentCall === call && call.peer === peer && call.output === output;
+  let lastAudio = performance.now();
+  let previousEnergy;
+  while (current()) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (!current()) return;
+    const stats = await inboundAudio(peer);
+    if (!current()) return;
+    const energy = stats?.totalAudioEnergy;
+    let playing;
+    if (typeof energy === "number") playing = energy !== previousEnergy;
+    else if (typeof stats?.audioLevel === "number") playing = stats.audioLevel > 0.001;
+    else playing = peer.getReceivers?.().some(({ track }) => track?.kind === "audio" && track.readyState === "live" && !track.muted);
+    previousEnergy = energy;
+    if (playing) lastAudio = performance.now();
+    if (performance.now() - lastAudio >= 5000) {
+      handleEvent(call, { type: EVENT.playbackStopped, response_id: output.responseId });
+      step(call);
+      return;
+    }
+  }
+}
+
 function handleEvent(call, event) {
   switch (event.type) {
     case EVENT.speechStarted: {
@@ -696,6 +722,10 @@ function handleEvent(call, event) {
       break;
     }
     case EVENT.responseDone:
+      if (access.voiceRelay && call.output?.responseId === event.response.id && !call.output.watchingEnd) {
+        call.output.watchingEnd = true;
+        void watchPlaybackEnd(call, call.output);
+      }
       if (call.speech?.response === event.response.id) {
         call.speech.tokens = event.response.usage?.output_token_details?.audio_tokens ?? 0;
         // A reply cancelled before its audio started is never played, so it never gets a stop to clear its marks.

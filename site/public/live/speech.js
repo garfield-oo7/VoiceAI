@@ -105,6 +105,15 @@ export function followSpeech(call, speech) {
   requestAnimationFrame(() => followSpeech(call, speech));
 }
 
+/** The single incoming audio stream on this peer. */
+export async function inboundAudio(peer) {
+  const stats = await peer.getStats().catch(() => null);
+  if (!stats) return;
+  for (const report of stats.values()) {
+    if (report.type === "inbound-rtp" && report.kind === "audio") return report;
+  }
+}
+
 /**
  * Watch the received audio's energy. When the voice starts, or comes back after a pause, it is starting the sentence
  * or clause nearest the estimate, so the estimate is re-anchored there.
@@ -113,10 +122,7 @@ export async function listenSpeech(call, speech) {
   let energy = null;
   let silentSince = speech.startedAt;
   while (currentCall === call && call.speech === speech && speech.cutMs === null) {
-    let total;
-    (await call.peer.getStats().catch(() => null))?.forEach((report) => {
-      if (report.type === "inbound-rtp" && report.kind === "audio") total = report.totalAudioEnergy;
-    });
+    const total = (await inboundAudio(call.peer))?.totalAudioEnergy;
     if (typeof total !== "number") return;
     speech.listening = true;
     const now = performance.now();
