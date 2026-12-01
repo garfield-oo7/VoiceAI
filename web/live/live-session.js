@@ -59,7 +59,14 @@ export class LiveSession {
         if (e.client_event_id === this.muteId) this.muteId = null;
       }
       if (e.type === "error") {
-        if (e.error?.client_event_id === this.muteId) this.muteId = null;
+        const command = e.error?.client_event_id ?? e.client_event_id;
+        if (command && command === this.muteId) {
+          this.muteId = null;
+          if (!this.requestedMute) {
+            this.explicitPause = true;
+            this.hooks.unmuteFailed();
+          }
+        }
         this.hooks.error(e.error?.message || "Live rejected a command.");
       }
     }
@@ -130,7 +137,7 @@ export class LiveSession {
 
   mute(muted) {
     if (this.phase !== "active") return;
-    this.explicitPause = muted;
+    this.explicitPause = this.requestedMute = muted;
     this.muteId = crypto.randomUUID();
     this.hooks.send({ type: "session.input_audio." + (muted ? "mute" : "unmute"), event_id: this.muteId });
   }

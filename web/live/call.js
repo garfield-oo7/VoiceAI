@@ -498,6 +498,7 @@ function wantedOptions(call = currentCall) {
 
 function reconcileSettings(call) {
   const wanted = wantedOptions(call);
+  call.hybridChange = Boolean(wanted.liveBeta || call.asked.liveBeta);
   call.relinkWanted = RELINK_OPTIONS.some((key) => wanted[key] !== call.asked[key]);
   if (call.live) {
     const book = call.conversation.book;
@@ -1269,6 +1270,10 @@ function setupLive(call) {
     usage: (response, usage) => console.debug("Voice delegation usage", { response, usage }),
     changed: () => { if (currentCall === call && call.live === live) step(call); },
     error: message => { call.notice = message; live.waiting = false; },
+    unmuteFailed: () => {
+      call.mic.userMuted = true;
+      applyMic(call);
+    },
     sources: sources => { live.sources = sources; },
     caption(group) {
       const { role, published: text, id } = group;

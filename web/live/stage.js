@@ -100,7 +100,7 @@ export function render(call) {
   const hint = finePointer.matches ? verb + " " + keyLabel(voiceShortcuts.talk) + " " + purpose : gesture;
   const showHint = ptt && (state === "listening" || (state === "hearing" && tap && call.mic.held));
   const label = showHint ? hint : state === "listening" ? "Listening" : LABELS[state];
-  const switching = call?.switching || (call?.relinkWanted && (call.asked.liveBeta || call.live));
+  const switching = call?.switching || (call?.relinkWanted && call.hybridChange);
   const switchLabel = call?.live && call.link === "live" && !call.live.measured && !call.mic.userMuted
     ? "Mute to switch voice models." : "Switching…";
   const message = idle ? notice.message : call.notice ?? (switching ? switchLabel : label);

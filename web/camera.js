@@ -48,7 +48,7 @@ export const visualChanges = new EventTarget();
 function updateVisualSource() {
   // XIAO stays selected between polls once it has supplied its first image.
   const active = Boolean(camera?.hasImage || (!camera?.failed && camera?.stream?.getVideoTracks().some(t => t.readyState === "live")));
-  if (active === visualActive) return;
+  if (active === visualActive || (!active && camera?.opening)) return;
   visualActive = active;
   visualChanges.dispatchEvent(new Event("change"));
 }
@@ -147,7 +147,7 @@ export async function updateCamera(retry = false) {
   image.removeAttribute("src");
   cameraDevice.hidden = source !== "phone" || cameraDevice.options.length < 3;
 
-  const preview = { source, usePhone, deviceId, facing };
+  const preview = { source, usePhone, deviceId, facing, opening: Boolean(source) };
   camera = preview;
   if (source === "screen") {
     await openScreen(preview);
@@ -171,11 +171,13 @@ export async function updateCamera(retry = false) {
       stopTracks(stream);
       return;
     }
+    preview.opening = false;
     preview.stream = stream;
     cameraAccessGranted = true;
     const track = stream.getVideoTracks()[0];
     track.addEventListener("ended", () => {
       if (camera !== preview) return;
+      preview.opening = false;
       preview.failed = true;
       showCameraMessage("Camera disconnected. Tap to retry.", true);
     });
@@ -200,6 +202,7 @@ export async function updateCamera(retry = false) {
       void updateCamera();
       return;
     }
+    preview.opening = false;
     preview.failed = true;
     const blocked = error.name === "NotAllowedError" || error.name === "SecurityError";
     showCameraMessage(blocked ? "Camera blocked. Allow it in your browser settings." : "Camera unavailable. Tap to retry.", true);
@@ -235,6 +238,7 @@ async function openScreen(preview) {
       video: true, audio: false, selfBrowserSurface: "exclude",
     });
     if (camera !== preview) return stopTracks(stream);
+    preview.opening = false;
     preview.stream = stream;
     const [track] = stream.getVideoTracks();
     preview.track = track;
@@ -254,6 +258,7 @@ async function openScreen(preview) {
     video.srcObject = null;
     video.hidden = screenChip.hidden = true;
     preview.track = null;
+    preview.opening = false;
     preview.failed = true;
     showCameraMessage("Screen sharing didn’t start. Choose a screen or share a screenshot.", true);
   }
@@ -335,6 +340,7 @@ function pollImage(preview) {
   };
   image.onload = () => {
     if (camera !== preview) return;
+    preview.opening = false;
     preview.hasImage = true;
     image.hidden = false;
     showCameraMessage("");
@@ -342,6 +348,7 @@ function pollImage(preview) {
   };
   image.onerror = () => {
     if (camera !== preview) return;
+    preview.opening = false;
     image.hidden = true;
     showCameraMessage("Waiting for the XIAO camera…");
     preview.timer = setTimeout(poll, POLL_INTERVAL_MS);
