@@ -2,7 +2,7 @@ import { api } from "./auth.js";
 import { API, CHAT_TURNS, demo, LIBRARY_JPEG_LENGTH } from "./shared.js";
 import { camera, captureFrame, flashShutter } from "./camera.js";
 import { selectedLanguage } from "./settings.js";
-import { addMemory, openConversation, recordTurn, saveHistory } from "./store.js";
+import { addMemory, chatMemory, openConversation, recordTurn, saveHistory } from "./store.js";
 import { addFrameThumb, addTranscript, clearAnswerChips } from "./ui.js";
 import { queueTurn, sendInterview, sendTyped, sendVoiceContext, stirCall } from "./live/call.js";
 import { currentCall } from "./live/transport.js";
@@ -292,7 +292,7 @@ export async function sendText(text) {
     }
     const userText = text || describeAttachments(shared);
     const row = addTranscript("user", userText, { attachments: shared });
-    const turn = recordTurn(conversation, "user", userText, { attachments: shared });
+    const turn = recordTurn(conversation, "user", userText, { attachments: shared, generated: !text });
     const call = callFor(conversation);
     const book = conversation.book;
     if (book && shared.length) book.needsLook = true;
@@ -332,12 +332,15 @@ export async function sendText(text) {
     }
 
     setTextStatus("Sidekick is thinking…", "connecting");
-    const turns = conversation.turns.slice(-CHAT_TURNS).map(({ role, text, confirm }) => ({ role, text: text.slice(0, 4000), confirm }));
+    const eligible = chatMemory?.replay(conversation.turns) ?? conversation.turns;
+    const turns = eligible.slice(-CHAT_TURNS).map(({ role, text, confirm }) => ({ role, text: text.slice(0, 4000), confirm }));
+    request.memorySources = new Set();
     const response = await api(API.chat, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         turns, image: photo ?? undefined, language: selectedLanguage(),
+        memory: chatMemory?.context(conversation.id, text, request.memorySources),
         book: conversation.book?.looked ? { id: conversation.book.id } : undefined,
       }),
       signal: request.signal,

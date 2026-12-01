@@ -1,7 +1,7 @@
 import { api } from "../auth.js";
 import { API, LIBRARY_JPEG_LENGTH } from "../shared.js";
 import { camera, captureFrame } from "../camera.js";
-import { addMemory, recordTurn, syncMemory } from "../store.js";
+import { addMemory, chatMemory, recordTurn, syncMemory } from "../store.js";
 import { addTranscript, recentConversation } from "../ui.js";
 import { setStatus } from "./stage.js";
 import { currentCall } from "./transport.js";
@@ -96,6 +96,8 @@ export async function runTool(call, turn, item) {
   try {
     const args = JSON.parse(item.arguments);
     switch (item.name) {
+      case "recall_past_chats":
+        return { excerpts: chatMemory?.context(call.conversation.id, args.query, call.memorySources)?.excerpts ?? [] };
       case "get_weather":
         return await fetchWeather(args.area, signal);
       case "save_memory":
