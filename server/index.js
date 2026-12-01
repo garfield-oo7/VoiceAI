@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { authRouter, frameToken, guard, ownerOnly, requirePrincipal, resolvePrincipal } from "./auth.js";
+import { extractChatFacts, MEMORY_POLICY, memoryMessage, RECALL_TOOL } from "./chat-memory.js";
 import library from "./library.js";
 import createRouter from "./create.js";
 import lookupRouter from "./lookup.js";
@@ -105,6 +106,11 @@ app.use(express.static(fileURLToPath(new URL("../web/", import.meta.url))));
 // The Library holds only what was shared to it, so anyone may look; posting needs a principal (see library.js).
 app.use("/library", library);
 app.use(requirePrincipal);
+app.post("/api/chat-memory/extract", ownerOnly, express.json({ limit: "128kb" }), extractChatFacts);
+
+function ownerMemory(req) {
+  return req.principal.kind === "owner" && req.body?.chatMemory === true;
+}
 
 async function mintClientSecret(model, apiKey, options, env) {
   const response = await fetch(CLIENT_SECRETS_URL, {
@@ -117,10 +123,10 @@ async function mintClientSecret(model, apiKey, options, env) {
       session: {
         type: "realtime",
         model,
-        instructions: voiceInstructions(options),
+        instructions: voiceInstructions(options) + (options.chatMemory ? MEMORY_POLICY : ""),
         output_modalities: ["audio"],
         audio: realtimeAudio(options),
-        tools: TOOLS,
+        tools: options.chatMemory ? [...TOOLS, RECALL_TOOL] : TOOLS,
         tool_choice: "auto",
       },
     }),
@@ -150,6 +156,7 @@ app.post("/session", express.json(), stillOpen, async (req, res) => {
   }
 
   const options = realtimeOptions(req.body, env.OPENAI_REALTIME_MODEL);
+  options.chatMemory = ownerMemory(req);
   let { model } = options;
   try {
     let result = await mintClientSecret(model, apiKey, options, env);
@@ -177,10 +184,11 @@ app.post("/session", express.json(), stillOpen, async (req, res) => {
  */
 app.post("/session/config", express.json(), (req, res) => {
   const options = realtimeOptions(req.body, req.principal.env.OPENAI_REALTIME_MODEL);
+  options.chatMemory = ownerMemory(req);
   const audio = realtimeAudio(options);
   delete audio.output.voice;
   res.set("Cache-Control", "no-store");
-  res.json({ session: { type: "realtime", instructions: voiceInstructions(options), audio } });
+  res.json({ session: { type: "realtime", instructions: voiceInstructions(options) + (options.chatMemory ? MEMORY_POLICY : ""), audio } });
 });
 
 async function getWeather(area) {
@@ -261,8 +269,10 @@ app.post("/api/chat", express.json({ limit: "2mb" }), stillOpen, async (req, res
 
   const options = realtimeOptions({ language });
   const interview = await interviewFor(book?.id, req.principal);
-  const instructions = INSTRUCTIONS + options.languageInstruction + CHAT_INSTRUCTIONS + (interview ? interviewInstructions(interview.look) : "");
+  const memory = req.principal.kind === "owner" ? memoryMessage(req.body?.memory) : null;
+  const instructions = INSTRUCTIONS + options.languageInstruction + CHAT_INSTRUCTIONS + (memory ? MEMORY_POLICY : "") + (interview ? interviewInstructions(interview.look) : "");
   const input = chatMessages(turns, image);
+  if (memory) input.unshift(memory);
   const tools = [WEB_SEARCH_TOOL, WEATHER_TOOL, ...(image ? [MEMORY_TOOL] : []), ...(interview ? [ASK_TOOL, CREATE_BOOK_TOOL] : [])];
   const mode = interview ? { interview: true } : {};
   let made = null;

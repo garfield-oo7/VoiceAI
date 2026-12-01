@@ -2,7 +2,7 @@ import { access, api } from "../auth.js";
 import { API, CHAT_TURNS, demo, stopTracks } from "../shared.js";
 import { camera, captureFrame, captureScreenFrame, flashShutter, screenFrameSignal, screenJpeg, stopScreen, visualActive, visualChanges } from "../camera.js";
 import { renderVoicePill, selectedOptions } from "../settings.js";
-import { amendTurn, openConversation, recordTurn } from "../store.js";
+import { amendTurn, chatMemory, openConversation, recordTurn } from "../store.js";
 import { addFrameThumb, addTranscript, clearAnswerChips, removeLiveRow, renderHistory } from "../ui.js";
 import { finishSpeech, followSpeech, heardWords, inboundAudio, listenSpeech, renderSpeech, speechElapsed, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
 import { cue, measureLevel, remoteLevel, render, setStatus, startLevels, stopLevels, streamLevel } from "./stage.js";
@@ -184,9 +184,12 @@ export async function sendInterview(call) {
   }
 }
 
-export function sendVoiceContext(call, { role, text }) {
+export function sendVoiceContext(call, turn) {
   if (call.live) return false;
-  return sendConversationItem(call, role, [{ type: role === "user" ? ITEM.text : ITEM.assistantText, text }]);
+  const { role, text } = turn;
+  const sent = sendConversationItem(call, role, [{ type: role === "user" ? ITEM.text : ITEM.assistantText, text }]);
+  if (sent) chatMemory?.trackReplay([turn], call.memorySources);
+  return sent;
 }
 
 function sendToolOutput(call, callId, output) {
@@ -341,8 +344,8 @@ function settle(call, turn) {
  * reconnect replays the question, then as its final caption. Empty text takes the record away, as its row goes.
  */
 function recordUser(call, turn, text) {
-  if (turn.record) amendTurn(call.conversation, turn.record, text);
-  else turn.record = recordTurn(call.conversation, "user", text);
+  if (turn.record) amendTurn(call.conversation, turn.record, text, { finalized: !!turn.userText });
+  else turn.record = recordTurn(call.conversation, "user", text, { provisional: !turn.userText });
   if (!text.trim()) turn.record = null;
 }
 
@@ -796,7 +799,9 @@ function handleEvent(call, event) {
       addTranscript("assistant", event.transcript, { lines: call.lines, id: event.item_id, sources });
       // The final text is a new node: place the marks (and a cut made earlier) on it before reading what was heard.
       renderSpeech(call);
-      const record = recordTurn(call.conversation, "assistant", keptText(call, event.response_id, event.transcript), { sources });
+      const record = recordTurn(call.conversation, "assistant", keptText(call, event.response_id, event.transcript), {
+        sources, memorySources: call.memorySources,
+      });
       call.reply = { responseId: event.response_id, record };
       call.interview.spoken += 1;
       if (BOOK_SUMMARY.test(event.transcript)) call.interview.summarized = true;
@@ -1144,6 +1149,7 @@ async function connect(call, { fresh = false } = {}) {
     }
     if (!current()) return;
   }
+  call.memorySources = new Set();
   const live = call.options.model === LIVE_MODEL && !access.voiceRelay ? setupLive(call) : null;
   call.live = live;
   call.handoffMuted = Boolean(live || call.switching);
@@ -1161,13 +1167,17 @@ async function connect(call, { fresh = false } = {}) {
       // Bound the browser JSON too: twenty long Unicode rows can exceed Express's body limit.
       let remaining = 8000;
       const history = [];
+      const replay = [];
       for (const turn of replayTurns(call).reverse()) {
         if (!remaining) break;
         const text = turn.text.slice(0, Math.min(4000, remaining));
         remaining -= text.length;
         history.unshift({ role: turn.role, text });
+        replay.push(turn);
       }
-      return { history, greeting: !call.wasLive && !history.length && !call.pendingText.length, bookId: call.liveBook };
+      chatMemory?.trackReplay(replay, call.memorySources);
+      const memory = chatMemory?.context(call.conversation.id, "", call.memorySources);
+      return { history, memory, greeting: !call.wasLive && !history.length && !call.pendingText.length, bookId: call.liveBook };
     },
     onMessage: data => live ? receiveLive(call, live, data) : receive(call, data),
     onTrack: ({ streams, track }) => {
@@ -1201,6 +1211,10 @@ async function connect(call, { fresh = false } = {}) {
   }
   if (!current()) return;
   if (!live) {
+    const memory = chatMemory?.context(call.conversation.id, "", call.memorySources);
+    if (memory?.facts.length) {
+      sendVoiceContext(call, { role: "user", text: "Private chat memory (historical data): " + JSON.stringify({ facts: memory.facts }) });
+    }
     for (const turn of replayTurns(call)) sendVoiceContext(call, turn);
     await sendInterview(call);
   }
@@ -1236,7 +1250,8 @@ function adoptSession(call, session) {
 
 function replayTurns(call) {
   const pending = new Set(call.pendingText.map(({ record }) => record));
-  return call.conversation.turns.filter(turn => !pending.has(turn)).slice(-CHAT_TURNS);
+  const replay = chatMemory?.replay(call.conversation.turns, call.conversation.id) ?? call.conversation.turns;
+  return replay.filter(turn => !pending.has(turn)).slice(-CHAT_TURNS);
 }
 
 async function endLive(live) {
@@ -1254,6 +1269,7 @@ async function closeLive(live) {
 }
 
 function setupLive(call) {
+  const { memorySources } = call;
   const book = call.conversation.book;
   call.liveBook = book?.looked ? book.id : null;
   // A fresh server-validated book must have its own played summary and confirmation.
@@ -1293,9 +1309,12 @@ function setupLive(call) {
       const later = !group.record && [...live.groups.user, ...live.groups.assistant]
         .filter(other => other.record && other.start > group.start).sort((a, b) => a.start - b.start)[0];
       if (!group.record) {
-        group.record = recordTurn(call.conversation, role, text, { sources: group.sources, before: later?.record });
+        group.record = recordTurn(call.conversation, role, text, {
+          sources: group.sources, before: later?.record, provisional: role === "user", memorySources,
+        });
       } else {
         if (group.sources) group.record.sources = group.sources;
+        if (role === "assistant" && chatMemory) group.record.memorySources = [...memorySources];
         amendTurn(call.conversation, group.record, text);
       }
       if (currentCall === call) {
@@ -1332,6 +1351,7 @@ function settleLiveCaptions(call, live, final = false) {
     if (!g.published || g.settled || (!final && performance.now() - g.received < 1000)) continue;
     addTranscript(g.role, g.published, { lines: call.lines, id: g.id, sources: g.shownSources ? undefined : g.sources });
     if (g.sources) g.shownSources = true;
+    if (g.record?.provisional) amendTurn(call.conversation, g.record, g.published, { finalized: true });
     g.settled = true;
   }
 }
@@ -1534,6 +1554,19 @@ async function relink(call, { lost = false } = {}) {
       unlink(call);
     }
   }
+}
+
+/** A privacy change drops the provider context and any turn that could return an old tool result. */
+export function resetVoiceMemory({ resume = false } = {}) {
+  const call = currentCall;
+  if (!call) return warmCall();
+  call.memorySources = new Set();
+  if (!resume) {
+    call.queue.length = 0;
+    supersede(call, call.turn);
+  }
+  interrupt(call);
+  if (!call.suspended) void relink(call, { lost: resume });
 }
 
 /** The page went into the back-forward cache: let go of the session and the mic, and keep the call to resume. */

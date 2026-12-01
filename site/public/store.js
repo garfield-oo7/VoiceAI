@@ -98,6 +98,62 @@ function deletePhotos() {
   });
 }
 
+export let chatMemory = null;
+let memoryTimer;
+
+export function earlierMemoryTurns() {
+  if (!chatMemory?.enabled) return [];
+  return sessions.flatMap(chat => chat.turns.filter(turn => turn.role === "user" && turn.text?.trim() &&
+    !("memoryId" in turn) && !turn.attachments?.length && turn.at > chatMemory.cutoff));
+}
+
+export function includeEarlierChats() {
+  const memoryEligibleAt = Date.now();
+  for (const turn of earlierMemoryTurns()) Object.assign(turn, { memoryId: newId(), memoryEligibleAt });
+  saveHistory();
+  scheduleMemory(0);
+}
+
+
+export async function connectChatMemory({ changed }) {
+  if (kind !== "owner" || !device || !saved || !navigator.locks) return;
+  const { openChatMemory, MEMORY_KEY } = await import("./chat-memory.js");
+  try {
+    chatMemory = await openChatMemory({
+      storage: saved, locks: navigator.locks, history: loadHistory, changed,
+      async extract(turns, facts, signal) {
+        const response = await api("/api/chat-memory/extract", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ turns, facts }), signal,
+        });
+        if (!response.ok) throw new Error("Could not update chat memory.");
+        return (await response.json()).facts;
+      },
+    });
+  } catch {
+    return;
+  }
+  addEventListener("storage", event => {
+    if ([MEMORY_KEY, HISTORY_KEY, null].includes(event.key)) changed();
+  });
+  scheduleMemory();
+}
+
+function scheduleMemory(delay = 15000) {
+  if (!chatMemory?.enabled) return;
+  clearTimeout(memoryTimer);
+  memoryTimer = setTimeout(() => {
+    // A failed checkpoint leaves its turns pending for the next change or visit.
+    void chatMemory?.checkpoint().catch(() => {});
+  }, delay);
+}
+
+function checkpointTurn(turn) {
+  if (turn?.memoryId && !turn.provisional) {
+    scheduleMemory(/^(?:please\s+)?remember\s+(?:this|that)\b/i.test(turn.text) ? 0 : 15000);
+  }
+}
+
 export let sessions = [];
 export let activeConversation = null;
 /**
@@ -138,6 +194,7 @@ export function openConversation() {
 }
 
 export function closeConversation() {
+  if (activeConversation) scheduleMemory(0);
   activeConversation = null;
   rememberActive();
 }
@@ -302,6 +359,7 @@ function loadHistory() {
 }
 
 export function saveHistory() {
+  const evicted = sessions.slice(MAX_SESSIONS);
   sessions = sessions.slice(0, MAX_SESSIONS);
   stillHolder();
   try {
@@ -309,11 +367,15 @@ export function saveHistory() {
   } catch (error) {
     console.warn("Could not save history.", error);
   }
+  for (const chat of evicted) void chatMemory?.change("evict", chat.id);
   hooks.renderHistory();
 }
 
 /** Remove the owner's chats and scrapbook from this device: the history, the scrapbook labels and the photo store. */
 export async function forgetDevice() {
+  clearTimeout(memoryTimer);
+  await chatMemory?.wipe();
+  chatMemory = null;
   // From here on this page keeps what is left of it in the tab only, as a guest's would, so a late save puts nothing back.
   device = false;
   photoDb = false;
@@ -332,7 +394,8 @@ export async function forgetDevice() {
   await deletePhotos();
 }
 
-export function removeSession(session) {
+export async function removeSession(session) {
+  if (chatMemory) await chatMemory.change("exclude", session.id);
   sessions = sessions.filter((item) => item !== session);
   saveHistory();
 }
@@ -345,21 +408,29 @@ function newSession() {
  * Change a recorded turn's text, or remove the turn when no text is left; a conversation left with no turns leaves the
  * history until its next turn. A title taken from the turn follows it.
  */
-export function amendTurn(session, turn, text) {
+export function amendTurn(session, turn, text, { finalized = false } = {}) {
   const index = session.turns.indexOf(turn);
   if (index < 0) return;
   if (session.title && session.title === turn.text.slice(0, 40)) session.title = "";
+  if (finalized && turn.provisional) {
+    delete turn.provisional;
+    if (turn.memoryId) turn.memoryEligibleAt = Date.now();
+  }
   if (text.trim()) turn.text = text.trim();
   else session.turns.splice(index, 1);
   if (!session.title) session.title = session.turns.find(({ role }) => role === "user")?.text.slice(0, 40) ?? "";
   if (!session.turns.length) sessions = sessions.filter((item) => item !== session);
   saveHistory();
+  if (finalized) checkpointTurn(turn);
 }
 
-export function recordTurn(session, role, text, { sources, attachments: shared, book, confirm, before } = {}) {
+export function recordTurn(session, role, text, { sources, attachments: shared, book, confirm, before, provisional, generated, memorySources } = {}) {
   if (!session || !text?.trim()) return;
   const turn = {
     role, text: text.trim(), at: Date.now(),
+    ...(chatMemory && role === "assistant" ? { memorySources: [...(memorySources ?? [])] } : {}),
+    ...(chatMemory && role === "user" ? { memoryId: chatMemory.enabled && !generated ? newId() : null } : {}),
+    ...(chatMemory && provisional ? { provisional: true } : {}),
     ...(sources?.length ? { sources } : {}),
     ...(shared?.length ? { attachments: shared } : {}),
     ...(book?.id ? { book: { id: book.id } } : {}),
@@ -371,5 +442,6 @@ export function recordTurn(session, role, text, { sources, attachments: shared, 
   else session.turns.splice(next, 0, turn);
   if (!session.title && role === "user") session.title = turn.text.slice(0, 40);
   saveHistory();
+  checkpointTurn(turn);
   return turn;
 }

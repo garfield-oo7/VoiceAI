@@ -1,7 +1,7 @@
 import { api } from "../auth.js";
 import { API, LIBRARY_JPEG_LENGTH } from "../shared.js";
 import { camera, captureFrame } from "../camera.js";
-import { addMemory, recordTurn, syncMemory } from "../store.js";
+import { addMemory, chatMemory, recordTurn, syncMemory } from "../store.js";
 import { addTranscript, recentConversation } from "../ui.js";
 import { setStatus } from "./stage.js";
 import { currentCall } from "./transport.js";
@@ -96,6 +96,11 @@ export async function runTool(call, turn, item) {
   try {
     const args = JSON.parse(item.arguments);
     switch (item.name) {
+      case "recall_past_chats": {
+        const excerpts = chatMemory?.context(call.conversation.id, args.query)?.excerpts ?? [];
+        for (const row of excerpts) call.memorySources.add(row.chatId);
+        return { excerpts };
+      }
       case "get_weather":
         return await fetchWeather(args.area, signal);
       case "save_memory":
@@ -119,6 +124,7 @@ export async function runTool(call, turn, item) {
 /** Only the functions advertised to this Live session can execute on its behalf. */
 export function runLiveTool(call, task, item) {
   if (!["get_weather", "lookup_current_info"].includes(item.name) &&
+      !(item.name === "recall_past_chats" && call.options.chatMemory && chatMemory?.enabled) &&
       !(item.name === "create_book" && call.liveBook && call.liveBook === call.conversation.book?.id)) {
     return { error: "Unknown tool" };
   }
