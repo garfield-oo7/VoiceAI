@@ -121,6 +121,7 @@ export async function runTool(call, turn, item) {
 /** Only the functions advertised to this Live session can execute on its behalf. */
 export function runLiveTool(call, task, item) {
   if (!["get_weather", "lookup_current_info"].includes(item.name) &&
+      !(item.name === "recall_past_chats" && call.options.chatMemory && chatMemory?.enabled) &&
       !(item.name === "create_book" && call.liveBook && call.liveBook === call.conversation.book?.id)) {
     return { error: "Unknown tool" };
   }

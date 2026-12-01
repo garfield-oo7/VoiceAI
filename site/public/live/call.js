@@ -1151,6 +1151,7 @@ async function connect(call, { fresh = false } = {}) {
   // The peer was reported lost before the call went live (it dropped while the mic prompt was up). Not latched in
   // transport.js: a peer that comes back is used, and a later drop is still reported.
   let lostEarly = false;
+  call.memorySources = new Set();
   const opened = openPeer(call, {
     options: access.voiceRelay && access.idleEndSeconds ? { ...call.options, callVersion: SITE_CALL_VERSION } : call.options,
     signal: attempt.signal,
@@ -1167,7 +1168,8 @@ async function connect(call, { fresh = false } = {}) {
         remaining -= text.length;
         history.unshift({ role: turn.role, text });
       }
-      return { history, greeting: !call.wasLive && !history.length && !call.pendingText.length, bookId: call.liveBook };
+      const memory = chatMemory?.context(call.conversation.id, "", call.memorySources);
+      return { history, memory, greeting: !call.wasLive && !history.length && !call.pendingText.length, bookId: call.liveBook };
     },
     onMessage: data => live ? receiveLive(call, live, data) : receive(call, data),
     onTrack: ({ streams, track }) => {
@@ -1200,7 +1202,6 @@ async function connect(call, { fresh = false } = {}) {
     clearTimeout(asking);
   }
   if (!current()) return;
-  call.memorySources = new Set();
   if (!live) {
     const memory = chatMemory?.context(call.conversation.id, "", call.memorySources);
     if (memory?.facts.length) {
@@ -1299,7 +1300,7 @@ function setupLive(call) {
       const later = !group.record && [...live.groups.user, ...live.groups.assistant]
         .filter(other => other.record && other.start > group.start).sort((a, b) => a.start - b.start)[0];
       if (!group.record) {
-        group.record = recordTurn(call.conversation, role, text, { sources: group.sources, before: later?.record });
+        group.record = recordTurn(call.conversation, role, text, { sources: group.sources, before: later?.record, provisional: role === "user" });
       } else {
         if (group.sources) group.record.sources = group.sources;
         amendTurn(call.conversation, group.record, text);
@@ -1338,6 +1339,7 @@ function settleLiveCaptions(call, live, final = false) {
     if (!g.published || g.settled || (!final && performance.now() - g.received < 1000)) continue;
     addTranscript(g.role, g.published, { lines: call.lines, id: g.id, sources: g.shownSources ? undefined : g.sources });
     if (g.sources) g.shownSources = true;
+    if (g.record?.provisional) amendTurn(call.conversation, g.record, g.published, { finalized: true });
     g.settled = true;
   }
 }

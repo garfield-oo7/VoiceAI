@@ -42,13 +42,14 @@ test("the Express routes bind memory to the authenticated owner and update the v
   assert.equal(server.match(/voiceInstructions\(options\) \+ \(options\.chatMemory \? MEMORY_POLICY : ""\)/g)?.length, 2);
 });
 
-test("each voice connection sends private facts before replay and the first reply becomes possible", async () => {
+test("each Realtime connection sends private facts before replay and the first reply becomes possible", async () => {
   const source = await read("web/live/call.js");
   const connect = source.slice(source.indexOf("async function connect(call"), source.indexOf("function adoptSession"));
   const steps = ["await Promise.all([opened, attached])", "Private chat memory (historical data)",
-    "for (const turn of replay", 'call.link = "live"', "step(call)"].map(step => connect.indexOf(step));
+    "for (const turn of replayTurns(call)) sendVoiceContext", 'call.link = "live"', "step(call)"].map(step => connect.indexOf(step));
   assert.ok(steps.every((offset, i) => offset >= 0 && (!i || steps[i - 1] < offset)));
-  assert.equal(source.match(/type: EVENT\.createResponse\b/g)?.length, 1);
+  const outsideSender = source.replace(/function maybeRespond\(call, backend\) \{[\s\S]*?\n\}/, "");
+  assert.doesNotMatch(outsideSender, /type: EVENT\.createResponse\b/);
 });
 
 test("the owner store recalls finalized text and speech between separate chats and skips paused or generated turns", async t => {

@@ -55,3 +55,19 @@ test("voice lookup reports billable Luna usage and the hosted search count once"
   assert.equal(result.answer, "Open.");
   assert.deepEqual(metered, [{ response: "r", model: "gpt-6-luna", usage: { input_tokens: 23 }, searches: 1 }]);
 });
+
+test("owner Live memory is opt-in for both startup context and delegated recall", async () => {
+  const { negotiateLive } = await import("../server/live-session.js");
+  for (const chatMemory of [true, false]) {
+    const body = { liveBeta: true, pushToTalk: false, sdp: "v=0 offer", chatMemory,
+      memory: { facts: ["My dog is Spot"], excerpts: [] }, history: [{ role: "user", text: "hello" }] };
+    let session;
+    const result = await negotiateLive({ kind: "owner", env: { OPENAI_API_KEY: "fixture" } }, body, null, async (_, init) => {
+      session = JSON.parse(init.body).session;
+      return Response.json({ transport: { type: "webrtc", sdp: "v=0 answer" }, session: { id: "fixture" } });
+    });
+    assert.equal(result.status, 200);
+    assert.equal(session.input[0].content[0].text.includes("My dog is Spot"), chatMemory);
+    assert.equal(session.delegation.responses.tools.some(tool => tool.name === "recall_past_chats"), chatMemory);
+  }
+});
