@@ -1,11 +1,12 @@
 import { access, api } from "../auth.js";
 import { API, CHAT_TURNS, demo, stopTracks } from "../shared.js";
-import { camera, captureFrame, flashShutter } from "../camera.js";
+import { camera, captureFrame, captureScreenFrame, flashShutter, screenFrameSignal, screenJpeg, stopScreen } from "../camera.js";
 import { renderVoicePill, selectedOptions } from "../settings.js";
 import { amendTurn, openConversation, recordTurn } from "../store.js";
 import { addFrameThumb, addTranscript, clearAnswerChips, removeLiveRow, renderHistory } from "../ui.js";
 import { finishSpeech, followSpeech, heardWords, inboundAudio, listenSpeech, renderSpeech, speechElapsed, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
 import { cue, measureLevel, remoteLevel, render, setStatus, startLevels, stopLevels } from "./stage.js";
+import { imageBudget, ScreenItem } from "./screen.js";
 import { runTool } from "./tools.js";
 import {
   audioUnlock, currentCall, EVENT, hasSettings, ITEM, openMic, openPeer, plain, plainError, playSpeaker, refreshSoundOutputs, refuseVoice,
@@ -50,33 +51,92 @@ export function connectCall({ shareWithCall }) {
   Object.assign(hooks, { shareWithCall });
 }
 
-function captureForChannel(call) {
-  const dataChannelLimit = call.peer?.sctp?.maxMessageSize || 65_536;
-  return captureFrame(Math.min(dataChannelLimit, 131_072) - 512);
+/** Decode locally. Only an answered turn consumes the screenshot, so a cough cannot discard it. */
+export function attachScreenshot(call, file) {
+  if (!call || currentCall !== call || !file) return;
+  const image = new Image();
+  const url = URL.createObjectURL(file);
+  image.src = url;
+  const screenshot = {};
+  call.screenshot = screenshot;
+  call.screenshotMessage = "Opening screenshot…";
+  render(call);
+  screenshot.ready = image.decode().then(() => {
+    if (call.screenshot === screenshot) call.screenshotMessage = "Screenshot ready for your next question.";
+    return image;
+  }, () => {
+    if (call.screenshot === screenshot) {
+      call.screenshot = null;
+      call.screenshotMessage = "Couldn’t read that image. Choose another screenshot.";
+    }
+    return null;
+  }).finally(() => {
+    URL.revokeObjectURL(url);
+    if (currentCall === call) render(call);
+  });
 }
 
-/**
- * The camera view as the user finished speaking, kept on the turn until its reply is asked for, with the preview it
- * came from: `{ image, source, preview }`, `image` null when there was nothing to see.
- */
+export function hasVisualSource(call = currentCall) {
+  return Boolean(camera?.source || call?.screenshot || call?.screenItem?.current);
+}
+
 function captureTurnFrame(call, turn) {
-  turn.frame = { image: null, source: camera?.source, preview: camera };
+  const budget = imageBudget(call.peer?.sctp?.maxMessageSize);
+  const screenshot = call.screenshot;
+  const frame = { source: screenshot ? "screen" : camera?.source, screenshot, preview: camera, attempt: call.attempt };
+  turn.frame = frame;
   try {
-    turn.frame.image = captureForChannel(call);
+    if (screenshot) {
+      frame.pending = screenshot.ready.then(image => image && screenJpeg(image, image.naturalWidth, image.naturalHeight, budget));
+    } else if (frame.source === "screen") {
+      frame.signal = screenFrameSignal();
+      frame.pending = captureScreenFrame(budget, frame.signal);
+    } else {
+      frame.image = captureFrame(budget);
+      return;
+    }
+    frame.pending.then(image => { frame.image = image; }, error => {
+      console.warn("Could not capture the screen for this turn.", error);
+    }).finally(() => {
+      frame.pending = null;
+      if (call.turn === turn && turn.frame === frame && !frame.attempt.signal.aborted) step(call);
+    });
   } catch (error) {
-    console.warn("Could not capture a frame for this voice turn.", error);
+    console.warn("Could not capture a frame for this turn.", error);
   }
 }
 
-/** Send the turn's frame once. A frame from a preview since turned off or switched is dropped for the view as it is now. */
+/** Return false while the turn's capture is pending. The caller rechecks turn ownership before asking for a reply. */
 function sendFrame(call, turn) {
-  if (turn.frame?.preview !== camera) captureTurnFrame(call, turn);
+  const captured = turn.frame;
+  if (!captured || captured.attempt !== call.attempt || (!captured.screenshot && captured.preview !== camera) ||
+      captured.image?.length > imageBudget(call.peer?.sctp?.maxMessageSize)) {
+    captureTurnFrame(call, turn);
+  }
   const frame = turn.frame;
-  if (frame.image && sendConversationItem(call, "user", [{ type: ITEM.image, image_url: frame.image }])) {
+  if (frame.pending) return false;
+  let sent = false;
+  if (frame.source === "screen") {
+    const valid = frame.screenshot ? call.screenshot === frame.screenshot : frame.signal && frame.signal === screenFrameSignal();
+    if (valid && frame.image) {
+      sent = call.screenItem.show(frame.image, frame.signal);
+      if (sent && frame.screenshot) {
+        call.screenshot = null;
+        call.screenshotMessage = "";
+      }
+    } else {
+      call.screenItem.clear();
+    }
+  } else {
+    call.screenItem.clear();
+    if (frame.image) sent = sendConversationItem(call, "user", [{ type: ITEM.image, image_url: frame.image }]);
+  }
+  if (sent) {
     flashShutter();
-    turn.frameOut = frame;
+    turn.frameOut = { image: frame.image, source: frame.source };
     showTurnFrame(call, turn);
   }
+  return true;
 }
 
 /** Put the frame a turn sent under its row; a push-to-talk row can appear after its frame went out. */
@@ -164,7 +224,7 @@ function accept(call, turn) {
 
 function supersede(call, turn) {
   if (!unfinished(turn)) return;
-  Object.assign(turn, { phase: "superseded", owes: false });
+  Object.assign(turn, { phase: "superseded", owes: false, frame: null });
   turn.abort.abort();
   for (const tool of turn.tools.values()) if (tool.state === "running") tool.state = "cancelled";
   flushTools(call, turn);
@@ -216,7 +276,7 @@ export function setMuted(muted) {
 function drop(call, turn) {
   if (!unfinished(turn)) return;
   clearTimeout(turn.holdTimer);
-  Object.assign(turn, { phase: "dropped", owes: false });
+  Object.assign(turn, { phase: "dropped", owes: false, frame: null });
   if (call.heard === turn) call.heard = null;
   removeLiveRow(call.lines, turn.userItemId);
 }
@@ -283,8 +343,9 @@ function maybeRespond(call) {
   if (!unfinished(turn) || !turn.owes || call.response || call.heard) return;
   if ([...turn.tools.values()].some(({ state }) => state === "running")) return;
   if ((turn.origin === "voice" || turn.origin === "ptt" || turn.origin === "typed") && !turn.frameSent) {
+    if (hasVisualSource(call) && !sendFrame(call, turn)) return;
+    turn.frame = null;
     turn.frameSent = true;
-    sendFrame(call, turn);
   }
   const eventId = `turn_${turn.id}_${++call.creates}`;
   const response = { metadata: { turn: String(turn.id) }, ...(turn.origin === "greeting" ? { instructions: VOICE_GREETING } : {}) };
@@ -751,9 +812,13 @@ function handleEvent(call, event) {
       }
       break;
     }
-    case EVENT.responseDone:
+    case EVENT.responseDone: {
       call.completedResponse = event.response.id;
       void watchPlaybackEnd(call);
+      const usage = event.response.usage?.input_token_details;
+      if (usage?.image_tokens !== undefined) {
+        console.debug("Realtime image tokens", { turn: event.response.metadata?.turn, imageTokens: usage.image_tokens });
+      }
       if (call.speech?.response === event.response.id) {
         call.speech.tokens = event.response.usage?.output_token_details?.audio_tokens ?? 0;
         // A reply cancelled before its audio started is never played, so it never gets a stop to clear its marks.
@@ -762,8 +827,13 @@ function handleEvent(call, event) {
       keepHeard(call, event.response.id);
       finishResponse(call, event.response);
       break;
+    }
+    case "conversation.item.deleted":
+      call.screenItem.forget(event.item_id);
+      break;
     case EVENT.error: {
       const error = event.error;
+      call.screenItem.forget(error?.event_id);
       // Our own cancel can race the response's end; that is not worth showing.
       if (error?.code === "response_cancel_not_active") break;
       if (error?.event_id && error.event_id === call.updating?.eventId) call.updating = null;
@@ -784,6 +854,7 @@ function handleEvent(call, event) {
 export function stopCall(message = "Stopped", state = "idle", { retry = false } = {}) {
   const call = currentCall;
   if (!call) return;
+  stopScreen();
   setCurrentCall(null);
   call.link = "ended";
   call.abort.abort();
@@ -961,6 +1032,9 @@ export async function startCall() {
  */
 async function connect(call, { fresh = false } = {}) {
   const { attempt } = call;
+  const screenItem = new ScreenItem(event => send(call, event));
+  call.screenItem = screenItem;
+  attempt.signal.addEventListener("abort", () => screenItem.forget(screenItem.current?.id), { once: true });
   const current = () => currentCall === call && call.attempt === attempt;
   if (call.link !== "reconnecting") call.link = "connecting";
   show(call);
