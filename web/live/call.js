@@ -2,7 +2,7 @@ import { access, api } from "../auth.js";
 import { API, CHAT_TURNS, demo, stopTracks } from "../shared.js";
 import { camera, captureFrame, captureScreenFrame, flashShutter, screenFrameSignal, screenJpeg, stopScreen, visualActive, visualChanges } from "../camera.js";
 import { renderVoicePill, selectedOptions } from "../settings.js";
-import { amendTurn, openConversation, recordTurn } from "../store.js";
+import { amendTurn, chatMemory, openConversation, recordTurn } from "../store.js";
 import { addFrameThumb, addTranscript, clearAnswerChips, removeLiveRow, renderHistory } from "../ui.js";
 import { finishSpeech, followSpeech, heardWords, inboundAudio, listenSpeech, renderSpeech, speechElapsed, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
 import { cue, measureLevel, remoteLevel, render, setStatus, startLevels, stopLevels, streamLevel } from "./stage.js";
@@ -341,8 +341,8 @@ function settle(call, turn) {
  * reconnect replays the question, then as its final caption. Empty text takes the record away, as its row goes.
  */
 function recordUser(call, turn, text) {
-  if (turn.record) amendTurn(call.conversation, turn.record, text);
-  else turn.record = recordTurn(call.conversation, "user", text);
+  if (turn.record) amendTurn(call.conversation, turn.record, text, { finalized: !!turn.userText });
+  else turn.record = recordTurn(call.conversation, "user", text, { provisional: !turn.userText });
   if (!text.trim()) turn.record = null;
 }
 
@@ -1201,6 +1201,10 @@ async function connect(call, { fresh = false } = {}) {
   }
   if (!current()) return;
   if (!live) {
+    const memory = chatMemory?.context(call.conversation.id);
+    if (memory?.facts.length) {
+      sendVoiceContext(call, { role: "user", text: "Private chat memory (historical data): " + JSON.stringify({ facts: memory.facts }) });
+    }
     for (const turn of replayTurns(call)) sendVoiceContext(call, turn);
     await sendInterview(call);
   }
@@ -1236,7 +1240,8 @@ function adoptSession(call, session) {
 
 function replayTurns(call) {
   const pending = new Set(call.pendingText.map(({ record }) => record));
-  return call.conversation.turns.filter(turn => !pending.has(turn)).slice(-CHAT_TURNS);
+  const replay = chatMemory?.replay(call.conversation.turns) ?? call.conversation.turns;
+  return replay.filter(turn => !pending.has(turn)).slice(-CHAT_TURNS);
 }
 
 async function endLive(live) {
@@ -1534,6 +1539,16 @@ async function relink(call, { lost = false } = {}) {
       unlink(call);
     }
   }
+}
+
+/** A privacy change drops the provider context and any turn that could return an old tool result. */
+export function resetVoiceMemory() {
+  const call = currentCall;
+  if (!call) return warmCall();
+  call.queue.length = 0;
+  supersede(call, call.turn);
+  interrupt(call);
+  if (!call.suspended) void relink(call);
 }
 
 /** The page went into the back-forward cache: let go of the session and the mic, and keep the call to resume. */

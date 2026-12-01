@@ -1,5 +1,6 @@
 import { access, signedInAs } from "./auth.js";
 import { effectiveOptions, LIVE_MODEL } from "./live/live-session.js";
+import { chatMemory } from "./store.js";
 import { currentCall } from "./live/transport.js";
 
 import { DEFAULT_SHORTCUTS, keyLabel, loadShortcuts, recordableKey, saveShortcuts, soloKey } from "./live/shortcuts.js";
@@ -169,6 +170,7 @@ showGesture();
 /** Every option a voice call is started (or reconnected) with, as selected now. */
 export function selectedOptions(visual = false) {
   return effectiveOptions({
+    ...(chatMemory?.enabled ? { chatMemory: true } : {}),
     voice: selectedVoice(),
     model: TIERS[selectedTier()],
     language: selectedLanguage(),

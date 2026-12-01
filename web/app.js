@@ -2,7 +2,7 @@ import { access, gate, leaving, signOut } from "./auth.js";
 import { setupLibrary } from "./library.js";
 import { BRAND, demo } from "./shared.js";
 import { releaseCamera, stopScreen, showCameraMessage, startCamera, updateCamera, cameraRequested } from "./camera.js";
-import { activeConversation, closeConversation, connectStore, forgetDevice } from "./store.js";
+import { activeConversation, chatMemory, closeConversation, connectChatMemory, connectStore, forgetDevice } from "./store.js";
 import {
   addTranscript, connectUi, renderHistory, renderMemories, renderTranscriptState, selectedSession, setSidebar, showChat,
   showConversation, syncHistoryView,
@@ -11,7 +11,7 @@ import {
   attachPinnedComposer, attachments, cancelText, dropAttachments, sendText, setTextStatus, shareWithCall, textRequest, updateSendButton,
 } from "./chat.js";
 import {
-  applySettings, attachScreenshot, beginTalking, connectCall, endTalking, linkLost, resumeCall, setMuted, startCall, stopCall,
+  applySettings, attachScreenshot, beginTalking, connectCall, endTalking, linkLost, resetVoiceMemory, resumeCall, setMuted, startCall, stopCall,
   stopSidekick, suspendCall, warmCall,
 } from "./live/call.js";
 import { connectSettings } from "./settings.js";
@@ -36,6 +36,26 @@ const hidden = new Set(access.hide);
 document.documentElement.dataset.hide = [...hidden].join(" ");
 
 connectStore({ renderHistory, renderMemories, kind: signedInAs });
+if (signedInAs === "owner" && !demo) {
+  let revision;
+  let renderMemoryPanel;
+  await connectChatMemory({ changed() {
+    if (chatMemory?.revision !== revision) {
+      revision = chatMemory?.revision;
+      chatMemory?.abort();
+      cancelText();
+      setTextStatus();
+      updateSendButton();
+      resetVoiceMemory();
+    }
+    renderMemoryPanel?.();
+  } });
+  if (chatMemory) {
+    revision = chatMemory.revision;
+    const { setupMemoryPanel } = await import("./chat-memory-panel.js");
+    renderMemoryPanel = setupMemoryPanel();
+  }
+}
 if (signedInAs !== "open") {
   const signOutButton = document.querySelector("#sign-out");
   signOutButton.textContent = signedInAs === "guest" ? "End guest session" : "Sign out";

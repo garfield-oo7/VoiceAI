@@ -13,14 +13,14 @@ function words(text) {
 }
 
 function evidence(chats, state) {
-  return chats.flatMap(chat => chat.turns.filter(turn =>
+  return chats.filter(chat => !state.excluded.includes(chat.id)).flatMap(chat => chat.turns.filter(turn =>
     turn.role === "user" && turn.memoryId && !turn.provisional && turn.at > state.cutoff && turn.text?.trim()
   ).map(turn => ({ id: turn.memoryId, chatId: chat.id, at: turn.at, text: turn.text })));
 }
 
 function retainedFacts(state, chats) {
   const sources = new Set(chats.flatMap(chat => chat.turns.map(turn => turn.memoryId)));
-  return state.facts.filter(fact => sources.has(fact.source));
+  return state.facts.filter(fact => sources.has(fact.source) && !state.excluded.includes(fact.chatId));
 }
 
 export function rankExcerpts(rows, query, activeId) {
@@ -65,7 +65,7 @@ export async function openChatMemory({ storage, locks, history, extract, changed
   const device = await locks.request(MEMORY_KEY, () => {
     let state = raw();
     if (!state) {
-      state = { device: crypto.randomUUID(), enabled: true, revision: 0, cutoff: 0, facts: [], done: [] };
+      state = { device: crypto.randomUUID(), enabled: true, revision: 0, cutoff: 0, facts: [], done: [], excluded: [] };
       save(state);
     }
     return state.device;
@@ -117,6 +117,7 @@ export async function openChatMemory({ storage, locks, history, extract, changed
   }
   return {
     get enabled() { return read()?.enabled === true; },
+    get cutoff() { return read()?.cutoff || 0; },
     get revision() { return read()?.revision; },
     facts() { const state = read(); return state ? retainedFacts(state, history()) : []; },
     replay(turns) {
@@ -139,6 +140,10 @@ export async function openChatMemory({ storage, locks, history, extract, changed
       await write(state => {
         if (action === "toggle") {
           state.enabled = value === true;
+        } else if (action === "exclude") {
+          if (state.excluded.includes(id)) return false;
+          state.excluded.push(id);
+          state.facts = state.facts.filter(fact => fact.chatId !== id);
         } else {
           const fact = state.facts.find(entry => entry.id === id);
           if (action === "clear") state.facts = [];
