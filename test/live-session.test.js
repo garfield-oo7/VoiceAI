@@ -86,3 +86,33 @@ test("hand-off waits for speech, a reply and quiet; Stop suppresses unheard text
   assert.equal(s.boundary(5000), true);
   assert.deepEqual(captions, [["user", "What's the weather?"]]);
 });
+
+test("a stopped job returns one cancellation and discards its late result", async () => {
+  let resolve;
+  const { session: s, sent } = harness(() => new Promise(done => { resolve = done; }));
+  s.receive({ type: "session.started" });
+  s.receive({ type: "session.delegation.created", offset_ms: 200, delegation: { id: "d", response_id: "r" } });
+  s.receive({ type: "response.event", delegation_id: "d", event: {
+    type: "response.output_item.added", item: { id: "i", type: "function_call" },
+  } });
+  nested(s, { type: "response.output_item.done", item: { id: "i", type: "function_call", call_id: "c" } });
+  nested(s, { type: "response.completed", response: { id: "r" } });
+  await tick();
+  s.interrupt();
+  resolve({ answer: "obsolete" });
+  await tick();
+  assert.deepEqual(sent.filter(e => e.item).map(e => JSON.parse(e.item.output)), [{ error: "cancelled" }]);
+  assert.equal(sent.filter(e => e.type === "response.create").length, 1);
+});
+
+test("Stop excludes timed output ahead of playback, and close timeout releases the peer", async () => {
+  const { session: s, captions } = harness();
+  s.receive({ type: "session.started" }, 0);
+  s.sample({ mic: 0, remote: 0.1, audible: true }, 400);
+  s.receive({ type: "session.output_transcript.delta", start_ms: 0, end_ms: 390, delta: "Heard." }, 420);
+  s.receive({ type: "session.output_transcript.delta", start_ms: 450, end_ms: 1500, delta: " Still queued." }, 425);
+  s.interrupt(430);
+  s.sample({ mic: 0, remote: 0, audible: false }, 2000);
+  assert.deepEqual(captions, [["assistant", "Heard."]]);
+  assert.equal(await s.close(1), null);
+});

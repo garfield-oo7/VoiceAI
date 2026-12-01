@@ -16,6 +16,7 @@ export class LiveSession {
   constructor(hooks) {
     this.hooks = hooks;
     this.phase = "starting";
+    this.hearing = this.speaking = this.silenced = this.waiting = false;
     this.groups = { user: [], assistant: [] };
     this.seen = new Set();
     this.micAt = this.remoteAt = -Infinity;
@@ -31,6 +32,7 @@ export class LiveSession {
     if (e.type === "session.started" && this.phase === "starting") {
       this.phase = "active";
       this.session = e.session;
+      this.startedAt = now;
       this.changedAt = now;
     } else if (e.type === "session.closed") {
       this.phase = "closed";
@@ -39,11 +41,20 @@ export class LiveSession {
     } else if (e.type === "session.input_transcript.delta" || e.type === "session.output_transcript.delta") {
       const role = e.type.includes(".input_") ? "user" : "assistant";
       if (typeof e.delta !== "string" || !e.delta || (role === "assistant" && this.silenced)) return;
+      if (role === "user" && this.jobs.busy && Number.isFinite(e.start_ms) && e.start_ms > this.delegatedAt) {
+        this.jobs.cancel();
+        this.delegatedAt = Infinity;
+      }
       this.caption(role, e, now);
       this.changedAt = now;
       if (role === "user") this.waiting = true;
     } else if (this.phase === "active") {
+      if (e.type === "session.delegation.created") this.delegatedAt = e.offset_ms;
       this.jobs.handle(e);
+      if (e.type === "response.event" && e.event?.type === "response.completed") {
+        this.changedAt = now;
+        if (!this.silenced) this.waiting = true;
+      }
       if (e.type === "session.input_audio.muted" || e.type === "session.input_audio.unmuted") {
         if (e.client_event_id === this.muteId) this.muteId = null;
       }
@@ -55,32 +66,41 @@ export class LiveSession {
   }
 
   caption(role, e, now) {
-    const at = Number.isFinite(e.start_ms) ? e.start_ms : now;
+    const at = Number.isFinite(e.start_ms) ? e.start_ms : now - this.startedAt;
     const end = Number.isFinite(e.end_ms) ? e.end_ms : at;
     const groups = this.groups[role];
-    let group = groups.findLast(g => at <= g.end + GROUP_GAP_MS && end >= g.start - GROUP_GAP_MS);
+    let group = groups.findLast(g => !g.cut && at <= g.end + GROUP_GAP_MS && end >= g.start - GROUP_GAP_MS);
     if (!group) {
       group = { id: crypto.randomUUID(), role, start: at, end, parts: [] };
       groups.push(group);
     }
     group.start = Math.min(at, group.start);
     group.end = Math.max(end, group.end);
-    group.parts.push({ at, text: e.delta });
+    group.parts.push({ at, end, text: e.delta });
     group.parts.sort((a, b) => a.at - b.at);
     group.text = group.parts.map(p => p.text).join("");
     group.received = now;
-    if (role === "user" || now - this.playedAt < QUIET_MS) this.publish(group);
+    if (role === "user") this.publish(group, group.text);
+    else if (now - this.playedAt < QUIET_MS) this.publishHeard(group);
   }
 
-  publish(group) {
-    if (group.text === group.published) return;
-    group.published = group.text;
+  publishHeard(group) {
+    // Timed fragments may arrive ahead of the audio. A Stop only keeps complete fragments that could have played.
+    const elapsed = this.playedAt - this.startedAt;
+    this.publish(group, group.parts.filter(part => part.end <= elapsed).map(part => part.text).join(""));
+  }
+
+  publish(group, text) {
+    if (!text || text === group.published) return;
+    group.published = text;
     this.hooks.caption(group);
   }
 
   sample({ mic, remote, audible }, now = performance.now()) {
     if (this.phase !== "active") return false;
-    const before = [this.hearing, this.speaking, this.silenced, this.waiting];
+    const before = this.state;
+    const wasSilenced = this.silenced;
+    const wasWaiting = this.waiting;
     this.measured = Number.isFinite(mic) && Number.isFinite(remote);
     if (mic > 0.018) this.micAt = now;
     if (remote > 0.009) this.remoteAt = now;
@@ -89,10 +109,18 @@ export class LiveSession {
     this.speaking = audible && !this.silenced && now - this.remoteAt < 450;
     if (this.speaking) {
       this.playedAt = now;
-      this.waiting = false;
-      for (const g of this.groups.assistant) if (!g.cut && now - g.received < REPLY_WAIT_MS) this.publish(g);
+      if (!this.jobs.busy && !this.hearing) this.waiting = false;
+      for (const g of this.groups.assistant) if (!g.cut && now - g.received < REPLY_WAIT_MS) this.publishHeard(g);
     }
-    return before.some((value, i) => value !== [this.hearing, this.speaking, this.silenced, this.waiting][i]);
+    return before !== this.state || wasSilenced !== this.silenced || wasWaiting !== this.waiting;
+  }
+
+  get state() {
+    if (this.speaking) return "speaking";
+    if (this.hearing) return "hearing";
+    if (this.jobs.busy) return "searching";
+    if (this.waiting) return "thinking";
+    return null;
   }
 
   boundary(now = performance.now()) {
@@ -116,7 +144,7 @@ export class LiveSession {
     this.speaking = false;
     this.explicitPause = true;
     for (const g of this.groups.assistant) g.cut = true;
-    this.hooks.send({ type: "session.instructions.append", delegation_id: null,
+    this.hooks.send({ type: "session.instructions.append", event_id: crypto.randomUUID(), delegation_id: null,
       content: "Stop your current reply now and listen for the next request." });
   }
 

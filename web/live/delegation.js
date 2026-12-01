@@ -5,6 +5,7 @@ export class LiveDelegation {
     this.jobs = new Map();
     this.delegations = new Map();
     this.finished = new Set();
+    this.itemResponses = new Map();
     this.awaiting = new Set();
     this.revision = 0;
   }
@@ -22,16 +23,18 @@ export class LiveDelegation {
       return;
     }
     const delegation = outer.delegation;
-    if (outer.type === "session.delegation.created" && delegation?.response_id) {
+    if (outer.type === "session.delegation.created" && delegation?.response_id && !this.finished.has(delegation.response_id)) {
       this.delegations.set(delegation.id, delegation.response_id);
       this.job(delegation.response_id);
       return;
     }
     const e = outer.event;
     if (outer.type !== "response.event" || !e) return;
-    const id = e.response?.id ?? e.response_id ?? this.delegations.get(outer.delegation_id);
+    const itemId = e.item?.id ?? e.item_id;
+    const id = e.response?.id ?? e.response_id ?? this.itemResponses.get(itemId) ?? this.delegations.get(outer.delegation_id);
     if (!id || this.finished.has(id)) return;
     if (outer.delegation_id) this.delegations.set(outer.delegation_id, id);
+    if (itemId) this.itemResponses.set(itemId, id);
     const job = this.job(id);
     if (e.type === "response.created") {
       this.awaiting.delete(this.awaiting.values().next().value);
@@ -45,6 +48,7 @@ export class LiveDelegation {
         task.result = task.abort.signal.aborted ? { error: "cancelled" } : result;
       }, () => { task.result = { error: "Tool failed" }; }).finally(() => this.flush(job));
     } else if (e.type === "response.completed") {
+      if (job.complete) return;
       job.complete = true;
       this.usage(id, e.response.usage);
       this.flush(job);
@@ -63,7 +67,7 @@ export class LiveDelegation {
     if (!this.jobs.has(job.id) || !job.complete) return;
     if ([...job.calls.values()].some(task => !task.result)) return;
     for (const [call_id, task] of job.calls) {
-      this.send({ type: "response.item.create", item: {
+      this.send({ type: "response.item.create", event_id: crypto.randomUUID(), item: {
         type: "function_call_output", call_id, output: JSON.stringify(task.result),
       } });
       if (task.sources && !task.abort.signal.aborted) this.sources(task.sources);

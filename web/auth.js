@@ -182,7 +182,10 @@ export async function gate() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ passcode: document.querySelector("#gate-passcode").value }),
       });
-      if (response.ok) return resolve("owner");
+      if (response.ok) {
+        access = await response.json();
+        return resolve("owner");
+      }
       return (await response.json().catch(() => ({}))).error || "Couldn't sign in. Try again.";
     });
     signInForm(document.querySelector("#gate-guest"), async () => {

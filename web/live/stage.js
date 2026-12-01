@@ -70,6 +70,7 @@ export function voiceState(call) {
   if (!call) return "idle";
   if (call.link !== "live") return call.link;
   const { turn, mic } = call;
+  if (call.live?.state) return call.live.state;
   if (call.heard || mic.held) return "hearing";
   if (call.output?.playing) return "speaking";
   if (turn?.phase === "searching") return "searching";
@@ -99,7 +100,10 @@ export function render(call) {
   const hint = finePointer.matches ? verb + " " + keyLabel(voiceShortcuts.talk) + " " + purpose : gesture;
   const showHint = ptt && (state === "listening" || (state === "hearing" && tap && call.mic.held));
   const label = showHint ? hint : state === "listening" ? "Listening" : LABELS[state];
-  const message = idle ? notice.message : call.notice ?? label;
+  const switching = call?.switching || (call?.relinkWanted && (call.asked.liveBeta || call.live));
+  const switchLabel = call?.live && call.link === "live" && !call.live.measured && !call.mic.userMuted
+    ? "Mute to switch voice models." : "Switching…";
+  const message = idle ? notice.message : call.notice ?? (switching ? switchLabel : label);
   pinButton.hidden = !canPin || !call || (call.link !== "live" && call.link !== "reconnecting");
   if (!call) closePinnedOrb();
   cameraScreen.dataset.voiceState = state;
@@ -235,6 +239,16 @@ export function startLevels() {
     meter.frame = meter.win.requestAnimationFrame(meter.tick);
   };
   meter.frame = meter.win.requestAnimationFrame(meter.tick);
+}
+
+/** Raw RMS on each media track, also sampled when animation frames are suspended. */
+export function streamLevel(name) {
+  const analyser = meter?.analysers.get(name);
+  if (!analyser || meter.context.state !== "running") return null;
+  analyser.getFloatTimeDomainData(meter.samples);
+  let sum = 0;
+  for (const sample of meter.samples) sum += sample * sample;
+  return Math.sqrt(sum / meter.samples.length);
 }
 
 /** The browser can pause animation frames in the hidden tab while the pinned window stays visible. */

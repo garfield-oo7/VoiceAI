@@ -43,6 +43,15 @@ screenChoice.closest("label").hidden = screenShortcut.hidden = !canShareScreen;
 
 export let camera = null;
 export let cameraRequested = false;
+export let visualActive = false;
+export const visualChanges = new EventTarget();
+function updateVisualSource() {
+  // XIAO stays selected between polls once it has supplied its first image.
+  const active = Boolean(camera?.hasImage || (!camera?.failed && camera?.stream?.getVideoTracks().some(t => t.readyState === "live")));
+  if (active === visualActive) return;
+  visualActive = active;
+  visualChanges.dispatchEvent(new Event("change"));
+}
 let cameraAccessGranted = false;
 let cameraDeviceId = "";
 let preferredFacing = "";
@@ -66,6 +75,7 @@ export function showCameraMessage(message, canStart = false) {
   flipCamera.hidden = !demo && camera?.source !== "phone";
   flipCamera.disabled = demo || Boolean(message) || (!mobileCamera && cameraDevice.options.length < 3);
   renderSeeing();
+  updateVisualSource();
 }
 
 /** The "Sidekick can see" badge on the preview: shown while a picture is there to send, with its source and age. */
@@ -164,6 +174,11 @@ export async function updateCamera(retry = false) {
     preview.stream = stream;
     cameraAccessGranted = true;
     const track = stream.getVideoTracks()[0];
+    track.addEventListener("ended", () => {
+      if (camera !== preview) return;
+      preview.failed = true;
+      showCameraMessage("Camera disconnected. Tap to retry.", true);
+    });
     const facing = track.getSettings().facingMode;
     const frontCamera = facing === "user" || (!facing && /FaceTime HD Camera|\bfront camera\b/i.test(track.label));
     video.classList.toggle("is-mirrored", frontCamera);
@@ -320,6 +335,7 @@ function pollImage(preview) {
   };
   image.onload = () => {
     if (camera !== preview) return;
+    preview.hasImage = true;
     image.hidden = false;
     showCameraMessage("");
     preview.timer = setTimeout(poll, POLL_INTERVAL_MS);
@@ -361,6 +377,7 @@ export function releaseCamera() {
   clearTimeout(camera?.timer);
   stopTracks(camera?.stream);
   camera = null;
+  updateVisualSource();
 }
 
 screenShortcut.addEventListener("click", () => {

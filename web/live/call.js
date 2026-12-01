@@ -1,13 +1,14 @@
 import { access, api } from "../auth.js";
 import { API, CHAT_TURNS, demo, stopTracks } from "../shared.js";
-import { camera, captureFrame, captureScreenFrame, flashShutter, screenFrameSignal, screenJpeg, stopScreen } from "../camera.js";
+import { camera, captureFrame, captureScreenFrame, flashShutter, screenFrameSignal, screenJpeg, stopScreen, visualActive, visualChanges } from "../camera.js";
 import { renderVoicePill, selectedOptions } from "../settings.js";
 import { amendTurn, openConversation, recordTurn } from "../store.js";
 import { addFrameThumb, addTranscript, clearAnswerChips, removeLiveRow, renderHistory } from "../ui.js";
 import { finishSpeech, followSpeech, heardWords, inboundAudio, listenSpeech, renderSpeech, speechElapsed, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
-import { cue, measureLevel, remoteLevel, render, setStatus, startLevels, stopLevels } from "./stage.js";
+import { cue, measureLevel, remoteLevel, render, setStatus, startLevels, stopLevels, streamLevel } from "./stage.js";
 import { imageBudget, ScreenItem } from "./screen.js";
-import { runTool } from "./tools.js";
+import { LIVE_MODEL, LiveSession } from "./live-session.js";
+import { runLiveTool, runTool } from "./tools.js";
 import {
   audioUnlock, currentCall, EVENT, hasSettings, ITEM, openMic, openPeer, plain, plainError, playSpeaker, refreshSoundOutputs, refuseVoice,
   send, sendConversationItem, setCurrentCall, speaker, voiceRefused, warmSession,
@@ -49,6 +50,9 @@ const FINISHED = new Set(["done", "dropped", "superseded"]);
 const hooks = {};
 export function connectCall({ shareWithCall }) {
   Object.assign(hooks, { shareWithCall });
+  visualChanges.addEventListener("change", () => {
+    if (currentCall && (currentCall.asked.liveBeta || wantedOptions().liveBeta)) applySettings();
+  });
 }
 
 /** Decode locally. Only an answered turn consumes the screenshot, so a cough cannot discard it. */
@@ -59,6 +63,7 @@ export function attachScreenshot(call, file) {
   image.src = url;
   const screenshot = {};
   call.screenshot = screenshot;
+  if (call.asked.liveBeta) applySettings();
   call.screenshotMessage = "Opening screenshot…";
   render(call);
   screenshot.ready = image.decode().then(() => {
@@ -72,6 +77,7 @@ export function attachScreenshot(call, file) {
     return null;
   }).finally(() => {
     URL.revokeObjectURL(url);
+    if (currentCall === call && call.asked.liveBeta) applySettings();
     if (currentCall === call) render(call);
   });
 }
@@ -123,6 +129,7 @@ function sendFrame(call, turn) {
       if (sent && frame.screenshot) {
         call.screenshot = null;
         call.screenshotMessage = "";
+        if (call.asked.liveBeta) reconcileSettings(call);
       }
     } else {
       call.screenItem.clear();
@@ -162,6 +169,10 @@ export function isSpeechRequest(text, { interview = false } = {}) {
 export async function sendInterview(call) {
   const book = call.conversation.book;
   if (!book?.looked) return;
+  if (call.live) {
+    reconcileSettings(call);
+    return;
+  }
   const { signal } = call.attempt;
   try {
     const response = await api(`${API.interview}/${encodeURIComponent(book.id)}`, { signal });
@@ -174,6 +185,7 @@ export async function sendInterview(call) {
 }
 
 export function sendVoiceContext(call, { role, text }) {
+  if (call.live) return false;
   return sendConversationItem(call, role, [{ type: role === "user" ? ITEM.text : ITEM.assistantText, text }]);
 }
 
@@ -184,7 +196,7 @@ function sendToolOutput(call, callId, output) {
 /** Only this writes the mic track: muted by the user, guarded while Sidekick speaks, or (push to talk) not held. */
 function applyMic(call) {
   const { ptt, held, userMuted, echoGuard } = call.mic;
-  for (const track of call.micStream?.getAudioTracks() ?? []) track.enabled = !userMuted && !echoGuard && (!ptt || held);
+  for (const track of call.micStream?.getAudioTracks() ?? []) track.enabled = !call.handoffMuted && !userMuted && !echoGuard && (!ptt || held);
 }
 
 function newTurn(call, origin) {
@@ -237,6 +249,13 @@ function supersede(call, turn) {
  * Both responses go in `call.cancelled`: audio the server still starts for one of them is never played.
  */
 export function interrupt(call) {
+  if (call.live) {
+    call.live.interrupt();
+    speaker.muted = true;
+    call.mic.echoGuard = false;
+    applyMic(call);
+    return;
+  }
   // The clear goes first: the server answers it sooner, and the audio is what the user hears. Its answer takes a
   // network round trip (about 170 ms), so the speaker is silenced at once until the buffer reports it is cleared.
   if (call.output && !call.output.cleared) {
@@ -269,6 +288,7 @@ export function setMuted(muted) {
   if (!call) return;
   if (muted && call.mic.held) release(call, false);
   call.mic.userMuted = muted;
+  call.live?.mute(muted);
   applyMic(call);
   if (!muted) cue("listen");
   step(call);
@@ -337,8 +357,37 @@ function revive(call, turn, phase) {
 }
 
 /** The only sender of response.create. */
-function maybeRespond(call) {
+function maybeRespond(call, backend) {
+  if (backend) {
+    const id = `backend_${++call.creates}`;
+    return backend({ type: EVENT.createResponse, event_id: id }) && id;
+  }
   if (call.link !== "live") return;
+  if (call.live) {
+    if (call.relinkWanted || call.live.phase !== "active" || call.live.jobs.busy || call.live.silenced) return;
+    if (call.pendingText.length) {
+      call.queue = call.queue.filter(turn => turn.origin !== "resume");
+      for (const { record } of call.pendingText.splice(0)) {
+        send(call, { type: "response.item.create", event_id: crypto.randomUUID(), item: { type: "message", role: "user",
+          content: [{ type: "input_text", text: record.text }] } });
+      }
+      call.live.waiting = true;
+      call.live.changedAt = performance.now();
+      call.live.jobs.request();
+    } else if (call.queue.length) {
+      const origin = call.queue.shift().origin;
+      send(call, { type: "session.commentary.append", delegation_id: null,
+        content: origin === "share" ? "Begin the interview about the attached files now." : "Answer the user's last unanswered request." });
+    }
+    return;
+  }
+  if (!call.relinkWanted && call.pendingText.length) {
+    const batch = call.pendingText.splice(0);
+    for (const { record } of batch.slice(0, -1)) sendVoiceContext(call, record);
+    const { record, row } = batch.at(-1);
+    sendTyped(call, record, row);
+    return;
+  }
   if (!unfinished(call.turn) && call.queue.length && !call.output?.playing) call.turn = call.queue.shift();
   const turn = call.turn;
   if (!unfinished(turn) || !turn.owes || call.response || call.heard) return;
@@ -362,6 +411,7 @@ function quiet(call, { pendingSpeech = false } = {}) {
 }
 
 function atBoundary(call) {
+  if (call.live) return call.link === "live" && call.live.boundary();
   return call.link === "live" && quiet(call);
 }
 
@@ -442,9 +492,24 @@ export function applySettings() {
  * A voice, model or mode change is measured against what the session was asked for (`call.asked`), not what it runs:
  * a server that falls back (Fast to Best) is not a change, and the call stays on what it got, which the pill shows.
  */
+function wantedOptions(call = currentCall) {
+  return selectedOptions(visualActive || Boolean(call?.screenshot));
+}
+
 function reconcileSettings(call) {
-  const wanted = selectedOptions();
+  const wanted = wantedOptions(call);
   call.relinkWanted = RELINK_OPTIONS.some((key) => wanted[key] !== call.asked[key]);
+  if (call.live) {
+    const book = call.conversation.book;
+    call.relinkWanted ||= (book?.looked ? book.id : null) !== call.liveBook ||
+      ["speed", "language"].some(key => wanted[key] !== call.asked[key]);
+    if (wanted.allowInterrupt !== call.options.allowInterrupt) {
+      call.options.allowInterrupt = wanted.allowInterrupt;
+      call.mic.echoGuard = Boolean(call.live.speaking && !wanted.allowInterrupt);
+      applyMic(call);
+    }
+    return;
+  }
   if (call.relinkWanted || call.link !== "live" || call.updating) return;
   if (UPDATE_OPTIONS.some((key) => wanted[key] !== call.options[key])) void updateSession(call, wanted);
 }
@@ -674,6 +739,7 @@ function handleEvent(call, event) {
       break;
     }
     case EVENT.userDone: {
+      if (!access.voiceRelay && event.usage) console.debug("Voice transcription usage", { item: event.item_id, usage: event.usage });
       if (call.mic.guardedItems.delete(event.item_id)) break;
       let turn = call.items.get(event.item_id);
       const real = heardSpeech(call, event.transcript);
@@ -816,6 +882,9 @@ function handleEvent(call, event) {
     case EVENT.responseDone: {
       call.completedResponse = event.response.id;
       void watchPlaybackEnd(call);
+      if (!access.voiceRelay && event.response.usage) console.debug("Voice usage", {
+        model: call.options.model, response: event.response.id, usage: event.response.usage,
+      });
       const usage = event.response.usage?.input_token_details;
       if (usage?.image_tokens !== undefined) {
         console.debug("Realtime image tokens", { turn: event.response.metadata?.turn, imageTokens: usage.image_tokens });
@@ -855,8 +924,21 @@ function handleEvent(call, event) {
 export function stopCall(message = "Stopped", state = "idle", { retry = false } = {}) {
   const call = currentCall;
   if (!call) return;
-  stopScreen();
+  const live = call.live;
+  const { channel, peer } = call;
   setCurrentCall(null);
+  if (live) {
+    settleLiveCaptions(call, live, true);
+    clearInterval(live.timer);
+    call.handoffMuted = true;
+    applyMic(call);
+    if (channel?.readyState === "open") {
+      channel.onmessage = ({ data }) => receiveLive(call, live, data);
+      live.jobs.cancel();
+      void endLive(live).finally(() => { channel.close(); peer.close(); });
+    }
+  }
+  stopScreen();
   call.link = "ended";
   call.abort.abort();
   call.attempt.abort();
@@ -866,8 +948,10 @@ export function stopCall(message = "Stopped", state = "idle", { retry = false } 
   finishSpeech(call);
   clearTimeout(call.micResumeTimer);
   clearTimeout(call.standbyTimer);
-  call.channel?.close();
-  call.peer?.close();
+  if (!live || channel?.readyState !== "open") {
+    channel?.close();
+    peer?.close();
+  }
   stopTracks(call.micStream);
   stopLevels();
   speaker.pause();
@@ -883,7 +967,7 @@ export function stopCall(message = "Stopped", state = "idle", { retry = false } 
 /** With no call live, mint the next call's session ahead for the options selected now, so Start skips that wait. */
 export function warmCall() {
   if (currentCall || demo || document.visibilityState !== "visible") return;
-  if (navigator.mediaDevices?.getUserMedia && window.RTCPeerConnection) warmSession(selectedOptions());
+  if (navigator.mediaDevices?.getUserMedia && window.RTCPeerConnection) warmSession(wantedOptions());
 }
 
 /** Conversations whose call failed while it still owed a reply (typed while reconnecting): Retry answers them. */
@@ -892,7 +976,7 @@ const owing = new WeakSet();
 /** A call that could not start or went on failing: say why in plain words, with Retry. */
 function failCall(call, error) {
   if (currentCall !== call) return;
-  if ((unfinished(call.turn) && call.turn.owes) || call.queue.length) owing.add(call.conversation);
+  if ((unfinished(call.turn) && call.turn.owes) || call.queue.length || call.pendingText.length || call.live?.waiting) owing.add(call.conversation);
   console.warn("Voice call failed.", error);
   stopCall(plainError(error), "error", { retry: !error?.final });
 }
@@ -971,7 +1055,7 @@ export async function startCall() {
     return;
   }
 
-  const options = selectedOptions();
+  const options = wantedOptions();
   const call = {
     abort: new AbortController(),
     /** This connection's generation: unlink and stopCall abort it, and every await in connecting checks it. */
@@ -996,6 +1080,7 @@ export async function startCall() {
     notice: null,
     items: new Map(),
     queue: [],
+    pendingText: [],
     cancelled: new Set(),
     commits: [],
     reply: null,
@@ -1020,7 +1105,9 @@ export async function startCall() {
     await connect(call);
   } catch (error) {
     // A first connect cut short by a suspend is not a failure: the call resumes on return.
-    if (call.attempt === attempt) failCall(call, error);
+    if (call.attempt !== attempt) return;
+    if (error.retarget) await relink(call);
+    else failCall(call, error);
   }
 }
 
@@ -1056,6 +1143,10 @@ async function connect(call, { fresh = false } = {}) {
     }
     if (!current()) return;
   }
+  const live = call.options.model === LIVE_MODEL && !access.voiceRelay ? setupLive(call) : null;
+  call.live = live;
+  call.handoffMuted = Boolean(live || call.switching);
+  applyMic(call);
   // The peer was reported lost before the call went live (it dropped while the mic prompt was up). Not latched in
   // transport.js: a peer that comes back is used, and a later drop is still reported.
   let lostEarly = false;
@@ -1063,7 +1154,13 @@ async function connect(call, { fresh = false } = {}) {
     options: access.voiceRelay && access.idleEndSeconds ? { ...call.options, callVersion: SITE_CALL_VERSION } : call.options,
     signal: attempt.signal,
     fresh,
-    onMessage: (data) => receive(call, data),
+    beforeLiveOffer: async () => {
+      await attached;
+      if (wantedOptions(call).model !== LIVE_MODEL) throw Object.assign(new Error("Voice settings changed"), { retarget: true });
+      const history = replayTurns(call).map(({ role, text }) => ({ role, text: text.slice(0, 4000) }));
+      return { history, greeting: !call.wasLive && !history.length && !call.pendingText.length, bookId: call.liveBook };
+    },
+    onMessage: data => live ? receiveLive(call, live, data) : receive(call, data),
     onTrack: ({ streams, track }) => {
       speaker.srcObject = streams[0] || new MediaStream([track]);
       playSpeaker(call);
@@ -1077,6 +1174,7 @@ async function connect(call, { fresh = false } = {}) {
     onPaid: (grant) => meter(call, attempt, grant),
   });
   const { peer, sender } = call;
+  if (live) live.channel = call.channel;
   const attached = mic.then(async (stream) => {
     micIn = true;
     clearTimeout(asking);
@@ -1093,8 +1191,10 @@ async function connect(call, { fresh = false } = {}) {
     clearTimeout(asking);
   }
   if (!current()) return;
-  for (const turn of call.conversation.turns.slice(-CHAT_TURNS)) sendVoiceContext(call, turn);
-  await sendInterview(call);
+  if (!live) {
+    for (const turn of replayTurns(call)) sendVoiceContext(call, turn);
+    await sendInterview(call);
+  }
   if (!current()) return;
   // Lost while the mic or the interview was still coming, and not back: this attempt failed (a reconnect tries again;
   // a first connect shows Retry).
@@ -1103,11 +1203,15 @@ async function connect(call, { fresh = false } = {}) {
   }
   call.settingsReconnect = false;
   call.link = "live";
+  call.switching = false;
+  call.handoffMuted = false;
+  applyMic(call);
+  if (live && call.mic.userMuted) live.mute(true);
   reconcileSettings(call);
   if (!call.wasLive) {
     call.wasLive = true;
     const last = call.conversation.turns.at(-1);
-    if (!last) call.queue.push(newTurn(call, "greeting"));
+    if (!last && !live) call.queue.push(newTurn(call, "greeting"));
     else if (owing.delete(call.conversation)) call.queue.push(newTurn(call, "resume"));
     cue("connect");
   }
@@ -1119,6 +1223,119 @@ async function connect(call, { fresh = false } = {}) {
 /** Record the voice and model a session reports as the call's own. */
 function adoptSession(call, session) {
   adopt(call, { voice: session.audio?.output?.voice ?? call.options.voice, model: session.model ?? call.options.model });
+}
+
+function replayTurns(call) {
+  const pending = new Set(call.pendingText.map(({ record }) => record));
+  return call.conversation.turns.filter(turn => !pending.has(turn)).slice(-CHAT_TURNS);
+}
+
+async function endLive(live) {
+  // End silences both devices immediately. Give pending function outputs and their continuation time to settle.
+  const until = performance.now() + 2000;
+  while (live.jobs.busy && live.phase === "active" && performance.now() < until) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  if (live.phase === "active" || live.phase === "closing") await closeLive(live);
+  live.jobs.dispose();
+}
+
+async function closeLive(live) {
+  if (!await live.close()) console.warn("Live close unconfirmed", { session: live.session?.id });
+}
+
+function setupLive(call) {
+  const book = call.conversation.book;
+  call.liveBook = book?.looked ? book.id : null;
+  // A fresh server-validated book must have its own played summary and confirmation.
+  if (call.interview.bookId !== call.liveBook) {
+    Object.assign(call.interview, { bookId: call.liveBook, summarized: false, confirmed: false, summaryEnd: Infinity });
+  }
+  const { attempt } = call;
+  // Bound to this generation: End can still send results and close after the UI releases currentCall.
+  const transmit = event => {
+    const channel = live.channel;
+    if (!channel || channel.readyState !== "open") return false;
+    channel.send(JSON.stringify(event));
+    return true;
+  };
+  const live = new LiveSession({
+    send: transmit, respond: () => maybeRespond(call, transmit),
+    execute: async (task, item) => {
+      const output = await runLiveTool(call, task, item);
+      if (item.name === "create_book" && !output.error && currentCall === call) reconcileSettings(call);
+      return output;
+    },
+    usage: (response, usage) => console.debug("Voice delegation usage", { response, usage }),
+    changed: () => { if (currentCall === call && call.live === live) step(call); },
+    error: message => { call.notice = message; live.waiting = false; },
+    sources: sources => { live.sources = sources; },
+    caption(group) {
+      const { role, published: text, id } = group;
+      if (role === "assistant" && live.sources) {
+        group.sources = live.sources;
+        live.sources = null;
+      }
+      const later = !group.record && [...live.groups.user, ...live.groups.assistant]
+        .filter(other => other.record && other.start > group.start).sort((a, b) => a.start - b.start)[0];
+      if (!group.record) {
+        group.record = recordTurn(call.conversation, role, text, { sources: group.sources, before: later?.record });
+      } else {
+        if (group.sources) group.record.sources = group.sources;
+        amendTurn(call.conversation, group.record, text);
+      }
+      if (currentCall === call) {
+        const row = addTranscript(role, text, { lines: call.lines, id, partial: true });
+        if (later && row) call.lines.get(later.id)?.parentElement.before(row);
+        group.settled = false;
+      }
+      if (call.liveBook && role === "assistant" && BOOK_SUMMARY.test(text)) {
+        call.interview.summaryEnd = group.end;
+        call.interview.summarized = true;
+        call.interview.confirmed = false;
+      }
+      if (role === "user" && call.interview.summarized && group.start >= call.interview.summaryEnd) call.interview.confirmed = true;
+    },
+  });
+  live.timer = setInterval(() => {
+    if (currentCall !== call || call.live !== live || call.link !== "live") return;
+    const dirty = live.sample({
+      mic: call.mic.userMuted || call.mic.echoGuard ? 0 : streamLevel("mic"),
+      remote: streamLevel("remote"), audible: !speaker.paused && !speaker.muted && audioUnlock.hidden,
+    });
+    if (speaker.muted && !live.silenced) speaker.muted = false;
+    const guard = Boolean(live.speaking && !call.options.allowInterrupt);
+    if (guard !== call.mic.echoGuard) { call.mic.echoGuard = guard; applyMic(call); }
+    settleLiveCaptions(call, live);
+    if (dirty || call.relinkWanted) step(call);
+  }, 80);
+  attempt.signal.addEventListener("abort", () => clearInterval(live.timer), { once: true });
+  return live;
+}
+
+function settleLiveCaptions(call, live, final = false) {
+  for (const groups of Object.values(live.groups)) for (const g of groups) {
+    if (!g.published || g.settled || (!final && performance.now() - g.received < 1000)) continue;
+    addTranscript(g.role, g.published, { lines: call.lines, id: g.id, sources: g.sources });
+    g.settled = true;
+  }
+}
+
+function receiveLive(call, live, data) {
+  try {
+    const event = JSON.parse(data);
+    const closing = live.phase === "closing";
+    live.receive(event);
+    if (event.type === "session.closed") {
+      console.debug("Voice Live usage", { session: event.session?.id ?? live.session?.id, usage: event.usage, reason: event.reason });
+      if (!closing && currentCall === call) stopCall("Live session ended. Tap Retry.", "idle", { retry: true });
+    }
+    if (currentCall !== call || call.live !== live) return;
+    if (event.type === "session.started" && event.session) adoptSession(call, event.session);
+    step(call);
+  } catch (error) {
+    console.warn("Could not handle a Live event.", error.name);
+  }
 }
 
 function receive(call, data) {
@@ -1196,6 +1413,16 @@ function pause(signal, ms) {
  */
 function unlink(call, { lost = false, suspend = false } = {}) {
   const { peer, channel } = call;
+  if (call.live) {
+    if (lost && call.live.phase !== "closed") {
+      console.warn("Live close unconfirmed", { session: call.live.session?.id });
+      if (call.live.waiting && !call.pendingText.length && !call.queue.length) call.queue.push(newTurn(call, "resume"));
+    }
+    settleLiveCaptions(call, call.live, true);
+    clearInterval(call.live.timer);
+    call.live.jobs.dispose();
+    call.live = null;
+  }
   call.attempt.abort();
   call.attempt = new AbortController();
   // A reply still playing is cut where it is: its record keeps only the words heard, so the replay sends only those.
@@ -1236,9 +1463,9 @@ function unlink(call, { lost = false, suspend = false } = {}) {
 
 /** The next session runs with the options selected now; it runs before each try, so a change made meanwhile wins. */
 function takeOptions(call) {
-  call.asked = selectedOptions();
+  call.asked = wantedOptions(call);
   call.options = { ...call.asked };
-  if (!call.mic.ptt && call.options.pushToTalk) call.mic.userMuted = false;
+  if (!call.switching && !call.mic.ptt && call.options.pushToTalk) call.mic.userMuted = false;
   call.mic.ptt = call.options.pushToTalk;
   call.pace = { msPerWeight: 48 / call.options.speed, msPerToken: SPEECH_MS_PER_TOKEN / call.options.speed };
   applyMic(call);
@@ -1252,6 +1479,19 @@ function takeOptions(call) {
  */
 async function relink(call, { lost = false } = {}) {
   call.settingsReconnect = !lost;
+  if (!lost && (call.asked.liveBeta || wantedOptions(call).liveBeta)) {
+    call.switching = true;
+    call.link = "reconnecting";
+    call.handoffMuted = true;
+    applyMic(call);
+    show(call);
+    if (call.live) {
+      const { attempt, live } = call;
+      if (live.waiting && !call.pendingText.length) call.queue.push(newTurn(call, "resume"));
+      await closeLive(live);
+      if (currentCall !== call || attempt !== call.attempt) return;
+    }
+  }
   unlink(call, { lost });
   for (let i = 0; i < RETRY_MS.length; i++) {
     const { attempt } = call;
@@ -1264,6 +1504,11 @@ async function relink(call, { lost = false } = {}) {
     } catch (error) {
       if (currentCall !== call || call.attempt !== attempt) return;
       console.warn("Could not reconnect the voice call.", error);
+      if (call.live) {
+        clearInterval(call.live.timer);
+        call.live.jobs.dispose();
+        if (!error.retarget) return failCall(call, error);
+      }
       if (error.final || i === RETRY_MS.length - 1) return failCall(call, error);
       unlink(call);
     }
@@ -1292,6 +1537,18 @@ export function resumeCall() {
  * the camera view as it was sent, and owes a reply. `record` is the turn chat.js already recorded, shown in `row`.
  */
 export function sendTyped(call, record, row) {
+  if (call.live || ((call.asked.liveBeta || call.switching || wantedOptions(call).liveBeta) &&
+      (call.relinkWanted || call.link !== "live"))) {
+    call.pendingText.push({ record, row });
+    if (call.live?.phase === "active" && call.link === "live") {
+      if (call.live.speaking) interrupt(call);
+      else if (call.live.jobs.busy) call.live.jobs.cancel();
+      call.live.waiting = false;
+      if (call.liveBook && call.interview.summarized) call.interview.confirmed = true;
+    }
+    step(call);
+    return;
+  }
   // Speech held on the talk key goes in first, so the typed turn's reply answers both.
   if (call.mic.held) release(call, !call.mic.awaitingSoloRelease);
   drop(call, call.heard);
