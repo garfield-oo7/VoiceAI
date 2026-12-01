@@ -96,8 +96,11 @@ export async function runTool(call, turn, item) {
   try {
     const args = JSON.parse(item.arguments);
     switch (item.name) {
-      case "recall_past_chats":
-        return { excerpts: chatMemory?.context(call.conversation.id, args.query, call.memorySources)?.excerpts ?? [] };
+      case "recall_past_chats": {
+        const excerpts = chatMemory?.context(call.conversation.id, args.query)?.excerpts ?? [];
+        for (const row of excerpts) call.memorySources.add(row.chatId);
+        return { excerpts };
+      }
       case "get_weather":
         return await fetchWeather(args.area, signal);
       case "save_memory":

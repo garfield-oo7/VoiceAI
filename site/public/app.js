@@ -40,15 +40,17 @@ if (signedInAs === "owner" && !demo) {
   let revision;
   let renderMemoryPanel;
   await connectChatMemory({ changed() {
-    const revised = chatMemory?.revision !== revision;
-    revision = chatMemory?.revision;
+    const nextRevision = chatMemory?.revision;
+    const revised = nextRevision !== revision;
+    const reset = revised && chatMemory?.resetSince(revision, activeConversation?.id);
+    revision = nextRevision;
     if (revised) chatMemory?.abort();
-    if (revised || chatMemory?.lostSource(textRequest?.memorySources)) {
+    if (reset || chatMemory?.lostSource(textRequest?.memorySources)) {
       cancelText();
       setTextStatus();
       updateSendButton();
     }
-    if (revised || chatMemory?.lostSource(currentCall?.memorySources)) resetVoiceMemory({ resume: !revised });
+    if (reset || chatMemory?.lostSource(currentCall?.memorySources)) resetVoiceMemory({ resume: !revised });
     renderMemoryPanel?.();
   } });
   if (chatMemory) {

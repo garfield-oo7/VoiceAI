@@ -184,9 +184,12 @@ export async function sendInterview(call) {
   }
 }
 
-export function sendVoiceContext(call, { role, text }) {
+export function sendVoiceContext(call, turn) {
   if (call.live) return false;
-  return sendConversationItem(call, role, [{ type: role === "user" ? ITEM.text : ITEM.assistantText, text }]);
+  const { role, text } = turn;
+  const sent = sendConversationItem(call, role, [{ type: role === "user" ? ITEM.text : ITEM.assistantText, text }]);
+  if (sent) chatMemory?.trackReplay([turn], call.memorySources);
+  return sent;
 }
 
 function sendToolOutput(call, callId, output) {
@@ -1164,12 +1167,15 @@ async function connect(call, { fresh = false } = {}) {
       // Bound the browser JSON too: twenty long Unicode rows can exceed Express's body limit.
       let remaining = 8000;
       const history = [];
+      const replay = [];
       for (const turn of replayTurns(call).reverse()) {
         if (!remaining) break;
         const text = turn.text.slice(0, Math.min(4000, remaining));
         remaining -= text.length;
         history.unshift({ role: turn.role, text });
+        replay.push(turn);
       }
+      chatMemory?.trackReplay(replay, call.memorySources);
       const memory = chatMemory?.context(call.conversation.id, "", call.memorySources);
       return { history, memory, greeting: !call.wasLive && !history.length && !call.pendingText.length, bookId: call.liveBook };
     },

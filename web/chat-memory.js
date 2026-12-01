@@ -12,10 +12,24 @@ function words(text) {
     .map(word => ["named", "called", "names"].includes(word) ? "name" : word);
 }
 
+function isEvidence(turn) {
+  return turn.role === "user" && turn.memoryId && !turn.provisional && turn.text?.trim();
+}
+
 function evidence(chats, state) {
   return chats.filter(chat => !state.excluded.includes(chat.id)).flatMap(chat => chat.turns.filter(turn =>
-    turn.role === "user" && turn.memoryId && !turn.provisional && turn.at > state.cutoff && turn.text?.trim()
+    isEvidence(turn) && turn.at > state.cutoff
   ).map(turn => ({ id: turn.memoryId, chatId: chat.id, at: turn.at, text: turn.text })));
+}
+
+function firstEvidenceAt(chat) {
+  let first;
+  for (const turn of chat.turns) {
+    if (!isEvidence(turn)) continue;
+    const eligibleAt = turn.memoryEligibleAt ?? turn.at;
+    first = Math.min(first ?? eligibleAt, eligibleAt);
+  }
+  return first;
 }
 
 function retainedFacts(state, chats) {
@@ -136,6 +150,26 @@ export async function openChatMemory({ storage, locks, history, extract, changed
       }
       return cutoff ? turns.filter(turn => turn.at > cutoff) : turns;
     },
+    trackReplay(turns, sources) {
+      const answers = turns.filter(turn => turn.role === "assistant" && turn.memorySources?.length !== 0);
+      if (!answers.length) return;
+      const state = read();
+      if (!state) return;
+      const available = history().filter(chat => !state.excluded.includes(chat.id));
+      for (const chat of available) {
+        if (answers.some(turn => turn.memorySources
+          ? turn.memorySources.includes(chat.id) : firstEvidenceAt(chat) <= turn.at)) sources.add(chat.id);
+      }
+    },
+    resetSince(revision, chatId) {
+      const state = read();
+      if (!state) return revision !== undefined;
+      const exclusions = state.sourceExclusions ?? {};
+      if (exclusions[chatId]?.revision > revision) return true;
+      // Storage events can arrive together. Each revision not accounted for by an exclusion is a global change.
+      const scoped = Object.values(exclusions).filter(source => source.revision > revision);
+      return scoped.length !== state.revision - revision;
+    },
     sourceChats() {
       const state = read();
       return state ? history().filter(chat => !state.excluded.includes(chat.id) && chat.turns.some(turn => turn.memoryId)) : [];
@@ -168,10 +202,8 @@ export async function openChatMemory({ storage, locks, history, extract, changed
           state.facts = state.facts.filter(fact => fact.chatId !== id);
           if (action === "evict") return;
           const source = history().find(chat => chat.id === id);
-          const eligible = source?.turns.filter(turn => turn.role === "user" && turn.memoryId);
           state.sourceExclusions ??= {};
-          state.sourceExclusions[id] = { at: now(), firstEvidenceAt: eligible?.length
-            ? eligible.reduce((first, turn) => Math.min(first, turn.at), Infinity) : undefined };
+          state.sourceExclusions[id] = { at: now(), revision: state.revision + 1, firstEvidenceAt: source && firstEvidenceAt(source) };
         } else {
           const fact = state.facts.find(entry => entry.id === id);
           if (action === "clear") state.facts = [];

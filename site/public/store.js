@@ -108,7 +108,8 @@ export function earlierMemoryTurns() {
 }
 
 export function includeEarlierChats() {
-  for (const turn of earlierMemoryTurns()) turn.memoryId = newId();
+  const memoryEligibleAt = Date.now();
+  for (const turn of earlierMemoryTurns()) Object.assign(turn, { memoryId: newId(), memoryEligibleAt });
   saveHistory();
   scheduleMemory(0);
 }
@@ -411,7 +412,10 @@ export function amendTurn(session, turn, text, { finalized = false } = {}) {
   const index = session.turns.indexOf(turn);
   if (index < 0) return;
   if (session.title && session.title === turn.text.slice(0, 40)) session.title = "";
-  if (finalized) delete turn.provisional;
+  if (finalized && turn.provisional) {
+    delete turn.provisional;
+    if (turn.memoryId) turn.memoryEligibleAt = Date.now();
+  }
   if (text.trim()) turn.text = text.trim();
   else session.turns.splice(index, 1);
   if (!session.title) session.title = session.turns.find(({ role }) => role === "user")?.text.slice(0, 40) ?? "";

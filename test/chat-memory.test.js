@@ -106,6 +106,18 @@ test("an import can affect legacy answers only after its user text becomes avail
   assert.deepEqual(memory.replay([later], "consumer"), []);
 });
 
+test("a chat with only paused or provisional user turns cannot have supplied a legacy answer", async () => {
+  const { memory, chats } = await fixture();
+  chats[0].turns[0].memoryId = null;
+  chats[0].turns.push({ role: "user", at: 2, memoryId: "pending", provisional: true, text: "Unfinished" });
+  const turns = [{ role: "assistant", text: "Three eggs", at: 4 }];
+  const sources = new Set();
+  memory.trackReplay(turns, sources);
+  assert.equal(sources.size, 0);
+  await memory.change("exclude", "a");
+  assert.deepEqual(memory.replay(turns, "recipe"), turns);
+});
+
 test("a replayed answer keeps its sources when recall is paused", async () => {
   const { memory } = await fixture();
   await memory.change("toggle", null, false);
@@ -113,6 +125,18 @@ test("a replayed answer keeps its sources when recall is paused", async () => {
   memory.trackReplay([{ role: "assistant", memorySources: ["a"], at: 4 }], sources);
   await memory.change("exclude", "a");
   assert.ok(memory.lostSource(sources));
+});
+
+test("batched changes reset the source chat and preserve a global privacy change between exclusions", async () => {
+  const { memory } = await fixture();
+  const before = memory.revision;
+  await memory.change("exclude", "a");
+  await memory.change("exclude", "b");
+  assert.equal(memory.resetSince(before, "a"), true);
+  assert.equal(memory.resetSince(before, "c"), false);
+  await memory.change("toggle", null, false);
+  await memory.change("exclude", "d");
+  assert.equal(memory.resetSince(before, "c"), true);
 });
 
 test("opening older memory with an exclusion establishes its missing replay cutoff once", async () => {
