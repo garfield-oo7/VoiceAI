@@ -294,9 +294,13 @@ function maybeRespond(call) {
 }
 
 /** Nothing is being said, heard or answered: a reconnect here loses nothing. */
-function atBoundary(call) {
-  return call.link === "live" && !unfinished(call.turn) && !call.queue.length && !call.response && !call.output &&
+function quiet(call) {
+  return !unfinished(call.turn) && !call.queue.length && !call.response && !call.output &&
     !call.heard && !call.mic.held;
+}
+
+function atBoundary(call) {
+  return call.link === "live" && quiet(call);
 }
 
 /** After every transition: send what is owed, reconnect for a settings change at a boundary, then redraw. */
@@ -321,11 +325,11 @@ function show(call) {
 function watchStandby(call, { stirred = false } = {}) {
   const seconds = access.idleEndSeconds;
   if (!seconds) return;
-  const standing = currentCall === call && atBoundary(call);
+  const standing = currentCall === call && (call.link === "live" || call.settingsReconnect) && quiet(call);
   if (standing && call.standbyTimer && !stirred) return;
   clearTimeout(call.standbyTimer);
   call.standbyTimer = standing ? setTimeout(() => {
-    if (currentCall === call && atBoundary(call)) stopCall(QUIET_ENDED);
+    if (currentCall === call && quiet(call)) stopCall(QUIET_ENDED);
   }, seconds * 1000) : null;
 }
 
@@ -956,6 +960,7 @@ async function connect(call, { fresh = false } = {}) {
   if ((lostEarly && peer.connectionState !== "connected") || call.channel.readyState !== "open" || peer.connectionState === "failed" || peer.connectionState === "closed") {
     throw plain("The voice connection dropped while connecting. Tap Retry.");
   }
+  call.settingsReconnect = false;
   call.link = "live";
   reconcileSettings(call);
   if (!call.wasLive) {
@@ -1105,6 +1110,7 @@ function takeOptions(call) {
  * interview resent. A newer relink, a suspend or the end of the call supersedes this one (`call.attempt`).
  */
 async function relink(call, { lost = false } = {}) {
+  call.settingsReconnect = !lost;
   unlink(call, { lost });
   for (let i = 0; i < RETRY_MS.length; i++) {
     const { attempt } = call;
@@ -1128,6 +1134,7 @@ export function suspendCall() {
   const call = currentCall;
   if (!call || call.suspended) return;
   call.suspended = true;
+  call.settingsReconnect = false;
   unlink(call, { lost: true, suspend: true });
 }
 
