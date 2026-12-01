@@ -27,6 +27,8 @@ let device = true;
 /** Who signed in: "owner", "guest", "visitor" or "open". */
 let kind = null;
 let saved = null;
+/** On the ChatGPT Site, "visitor:<id>" this tab keeps data for; the device holds it until another visitor signs in. */
+let holder = null;
 
 /** Called once the page may reach the server and knows who signed in. Loading photos also syncs old-format memories to
  * the trip folder. */
@@ -38,6 +40,7 @@ export function connectStore({ renderHistory, renderMemories, kind: signedInAs }
     saved = device ? localStorage : sessionStorage;
   } catch {}
   const cleared = kind === "visitor" ? keepForVisitor(access.visitor) : null;
+  if (kind === "visitor") addEventListener("storage", ({ key }) => { if (key === HOLDER_KEY || key === null) stillHolder(); });
   sessions = loadHistory();
   activeConversation = sessions.find(({ id }) => id === readActive()) ?? null;
   memories = device ? loadMemories() : [];
@@ -50,7 +53,7 @@ export function connectStore({ renderHistory, renderMemories, kind: signedInAs }
  * the photo store is gone; null when the device already holds this visitor's.
  */
 function keepForVisitor(id) {
-  const holder = id ? `visitor:${id}` : "";
+  holder = id ? `visitor:${id}` : "";
   try {
     if (holder && localStorage.getItem(HOLDER_KEY) === holder) return null;
     for (const key of [HISTORY_KEY, SCRAPBOOK_KEY]) localStorage.removeItem(key);
@@ -59,6 +62,29 @@ function keepForVisitor(id) {
     sessionStorage.removeItem(ACTIVE_KEY);
   } catch {}
   return deletePhotos();
+}
+
+/**
+ * False once another visitor took this device (in another tab, or this one's holder never set): from then on this tab
+ * keeps what it has in the tab only, as a guest's would, so a late reply or save never lands in the next visitor's data.
+ */
+function stillHolder() {
+  if (kind !== "visitor" || !device) return device;
+  let current = null;
+  try {
+    current = localStorage.getItem(HOLDER_KEY);
+  } catch {}
+  if (holder && current === holder) return true;
+  device = false;
+  photoDb = false;
+  try {
+    saved = sessionStorage;
+  } catch {
+    saved = null;
+  }
+  void photoDbOpen?.then((db) => db.close(), () => {});
+  photoDbOpen = null;
+  return false;
 }
 
 function deletePhotos() {
@@ -148,7 +174,11 @@ function openPhotos() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(PHOTO_DB, 1);
     request.onupgradeneeded = () => request.result.createObjectStore(PHOTO_STORE);
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      // Another tab clearing the store (a new visitor, or Remove from this device) is never blocked by this one.
+      request.result.onversionchange = () => request.result.close();
+      resolve(request.result);
+    };
     request.onerror = () => reject(request.error);
     request.onblocked = () => reject(new Error("The photo store is blocked by another tab."));
   });
@@ -194,7 +224,7 @@ async function loadPhotos() {
 }
 
 function saveMemories(list = memories) {
-  if (!device) return;
+  if (!stillHolder()) return;
   const entries = photoDb ? list.map(({ image, ...entry }) => entry) : list;
   localStorage.setItem(SCRAPBOOK_KEY, JSON.stringify(entries));
 }
@@ -222,6 +252,7 @@ export async function addMemory(memory, source) {
   const { image, label, caption, time } = memory;
   await photosReady;
   const entry = { id: newId(), label, caption, time, source, image };
+  stillHolder();
   try {
     if (photoDb) await photoTransaction("readwrite", (store) => [store.put(image, entry.id)]);
     const kept = [entry, ...memories];
@@ -248,7 +279,7 @@ export async function addMemory(memory, source) {
 export async function markShared(memory) {
   memory.shared = true;
   await photosReady;
-  if (!device) return;
+  if (!stillHolder()) return;
   try {
     const stored = JSON.parse(localStorage.getItem(SCRAPBOOK_KEY));
     const entry = Array.isArray(stored) && stored.find((item) => item?.id === memory.id ||
@@ -272,6 +303,7 @@ function loadHistory() {
 
 export function saveHistory() {
   sessions = sessions.slice(0, MAX_SESSIONS);
+  stillHolder();
   try {
     saved.setItem(HISTORY_KEY, JSON.stringify(sessions));
   } catch (error) {

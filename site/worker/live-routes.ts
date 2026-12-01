@@ -72,11 +72,12 @@ async function paused(env: Cloudflare.Env) {
 /**
  * An opaque id for this ChatGPT visitor, the same on every visit and different for every visitor: a keyed hash of
  * the user id, so the page never sees the id itself. The page keeps its chats on the device for one visitor at a time
- * and clears them when this changes (web/store.js).
+ * and clears them when this changes (web/store.js), so the key is VISITOR_SECRET, never the OpenAI key: rotating that
+ * key must not forget everyone's chats.
  */
 async function visitorTag(env: Cloudflare.Env, user: string) {
   const key = await crypto.subtle.importKey(
-    "raw", new TextEncoder().encode(`sidekick visitor\0${apiKey(env) ?? ""}`), { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
+    "raw", new TextEncoder().encode(`sidekick visitor\0${env.VISITOR_SECRET?.trim() ?? ""}`), { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
   );
   const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(user)));
   return Array.from(mac.subarray(0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("");
