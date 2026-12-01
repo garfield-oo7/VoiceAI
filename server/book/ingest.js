@@ -15,6 +15,9 @@ const SMALL_EDGE = 768;
 const MAX_FRAMES = 6;
 const STORY_CHARS = 200_000;
 const SENTENCE_END = /[.!?。！？…]["'”’)]*$/;
+/** The soundtrack goes to Scribe as 16 kHz mono 16-bit WAV: this many bytes a second, after its 44-byte header. */
+const WAV_RATE = 16_000 * 2;
+const WAV_HEADER = 44;
 
 /** What each accepted upload type becomes. */
 export const UPLOAD_TYPES = {
@@ -155,7 +158,19 @@ async function ingestPhoto(dir, id, original, { ext }) {
   return { file: `${id}.jpg`, frames: [id], takenAt, gps };
 }
 
-async function ingestVideo(dir, id, bytes, { ext }, env) {
+/**
+ * A video's soundtrack as WAV for Scribe: all of it, or with `audio` (a guest's, see guests.js videoAudio) only the
+ * first `audio.maxSeconds`, charged by the length actually extracted, since a forged container can misstate its
+ * duration. Throws (and sends nothing) when the charge is refused.
+ */
+async function soundtrack(source, audio) {
+  const limit = audio ? ["-t", String(audio.maxSeconds)] : [];
+  const wav = await run(FFMPEG, ["-v", "error", "-i", source, ...limit, "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", "pipe:1"]);
+  audio?.charge(Math.ceil(Math.max(0, wav.length - WAV_HEADER) / WAV_RATE));
+  return wav;
+}
+
+async function ingestVideo(dir, id, bytes, { ext }, env, audio) {
   const file = `${id}.${ext}`;
   const source = path.join(dir, file);
   await writeFile(source, bytes);
@@ -163,8 +178,9 @@ async function ingestVideo(dir, id, bytes, { ext }, env) {
   let transcript = null;
   env.signal?.throwIfAborted();
   if (hasAudio) {
+    // A video whose sound cannot be transcribed (Scribe failed, or a guest's Scribe time is used up) keeps its frames.
     try {
-      transcript = await transcribe(await run(FFMPEG, ["-v", "error", "-i", source, "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", "pipe:1"]), env);
+      transcript = await transcribe(await soundtrack(source, audio), env);
     } catch (error) {
       console.error(`Could not transcribe ${id}.`, error.message);
     }
@@ -203,10 +219,13 @@ export function assetFiles({ file, frames }) {
   return [...new Set([file, ...frames.flatMap((frame) => [`${frame}.jpg`, `${frame}-sm.jpg`])])].filter(Boolean);
 }
 
-/** Store one upload under `dir` and return its Asset (plus `file`, `mime` and video timing). The photo's Exif wins over the upload headers, which carry only the file date and an optional place. */
-export async function ingest(dir, id, bytes, { mime, name, takenAt, gps }, env) {
+/**
+ * Store one upload under `dir` and return its Asset (plus `file`, `mime` and video timing). The photo's Exif wins over
+ * the upload headers, which carry only the file date and an optional place. `audio` limits a video's transcribed sound.
+ */
+export async function ingest(dir, id, bytes, { mime, name, takenAt, gps }, env, audio) {
   const kind = UPLOAD_TYPES[mime];
-  const stored = await INGEST[kind.type](dir, id, bytes, kind, env);
+  const stored = await INGEST[kind.type](dir, id, bytes, kind, env, audio);
   return {
     id, type: kind.type, name, frames: [], transcript: null, text: null, mime, ...stored,
     takenAt: stored.takenAt ?? takenAt ?? null, dateFrom: stored.takenAt ? "exif" : takenAt ? "file" : null, gps: stored.gps ?? gps ?? null,

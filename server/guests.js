@@ -8,9 +8,10 @@ import { GUESTS_DIR, forgetGuest, guestDir } from "./book/store.js";
  */
 export const GUEST_LIMITS = Object.freeze({
   books: 2, narrateChars: 6000, uploadBytes: 150 * 1024 * 1024, videos: 3, fileBytes: 40 * 1024 * 1024,
+  scribeSeconds: 10 * 60, videoAudioSeconds: 3 * 60,
 });
 /** What every guest together may spend in a day. */
-const DAY_LIMITS = Object.freeze({ books: 20, narrateChars: 60_000, uploadBytes: 3 * 1024 ** 3, videos: 30 });
+const DAY_LIMITS = Object.freeze({ books: 20, narrateChars: 60_000, uploadBytes: 3 * 1024 ** 3, videos: 30, scribeSeconds: 60 * 60 });
 /** Across every guest: book and reel runs at once, live sessions, and live sessions on one key. */
 const SERVER_LIMITS = Object.freeze({ jobs: 2, sessions: 25, keySessions: 2 });
 /** After the tab says it is leaving, this long for a reload or another tab to speak up. */
@@ -44,7 +45,7 @@ const daily = { day: "", keys: new Map(), all: null };
 
 const httpError = (status, message, code) => Object.assign(new Error(message), { status, expose: true, code });
 const gone = () => httpError(401, "Your guest session ended. Sign in again to carry on.", "session_gone");
-const nothing = () => ({ books: 0, narrateChars: 0, uploadBytes: 0, videos: 0 });
+const nothing = () => ({ books: 0, narrateChars: 0, uploadBytes: 0, videos: 0, scribeSeconds: 0 });
 
 export const keyTag = (key) => createHash("sha256").update(SALT).update(key).digest("hex").slice(0, 16);
 
@@ -169,16 +170,27 @@ const KEY_FULL = {
   narrateChars: "This key has used today's narration.",
   uploadBytes: "This key has uploaded as much as it can today.",
   videos: `This key can upload ${GUEST_LIMITS.videos} videos a day.`,
+  scribeSeconds: "This key has transcribed as much video sound as it can today.",
 };
 const DAY_FULL = {
   books: "Guests have made all the books Sidekick can make today.",
   narrateChars: "Guests have used all of today's narration.",
   uploadBytes: "Guests have uploaded all Sidekick can take today.",
   videos: "Guests have uploaded all the videos Sidekick can take today.",
+  scribeSeconds: "Guests have transcribed all the video sound Sidekick can take today.",
 };
 
 /**
- * Charge a guest's key for `amount` of `kind` ("books", "narrateChars", "uploadBytes", "videos") today, or throw 429
+ * How much of a video's sound `principal` may send to Scribe (the owner's ElevenLabs key): nothing to say for the
+ * owner; for a guest, the first `maxSeconds` of each video, each second charged to the key's daily Scribe time.
+ */
+export function videoAudio(principal) {
+  if (principal.kind !== "guest") return undefined;
+  return { maxSeconds: GUEST_LIMITS.videoAudioSeconds, charge: (seconds) => spend(principal, "scribeSeconds", seconds) };
+}
+
+/**
+ * Charge a guest's key for `amount` of `kind` ("books", "narrateChars", "uploadBytes", "videos", "scribeSeconds") today, or throw 429
  * and charge nothing. A key's spend outlives its sessions, so signing in again does not reset it. The owner is never
  * charged.
  */

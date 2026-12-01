@@ -6,7 +6,7 @@ import { UPLOAD_TYPES, assetFiles, ingest } from "./book/ingest.js";
 import { initialSteps, isRunning, start } from "./book/job.js";
 import { isReelRunning, startReel } from "./book/reel.js";
 import { BOOK_ID, bookDir, createBook, getJob, publicStatus, update } from "./book/store.js";
-import { GUEST_LIMITS, begin, spend, within } from "./guests.js";
+import { GUEST_LIMITS, begin, spend, videoAudio, within } from "./guests.js";
 
 const UPLOAD_LIMIT = "200mb";
 const MESSAGE_LENGTH = 2000;
@@ -88,7 +88,7 @@ router.post("/:id/assets", withBook, draftOnly, readUploadMeta, readUpload, asyn
     const assetId = await update(id, (job) => `a${job.nextAsset++}`);
     let asset;
     try {
-      asset = await ingest(path.join(bookDir(id), "assets"), assetId, req.body, req.meta, req.principal.env);
+      asset = await ingest(path.join(bookDir(id), "assets"), assetId, req.body, req.meta, req.principal.env, videoAudio(req.principal));
     } catch (error) {
       console.error(`Book ${id} could not store ${assetId}.`, error.message);
       throw badRequest("Could not read that file.", 422);
