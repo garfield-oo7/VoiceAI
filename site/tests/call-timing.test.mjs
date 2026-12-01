@@ -18,17 +18,21 @@ const { startSession, heartbeat, hangUp, scheduleSweep, serverRoute } = await im
   "data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64")
 );
 
-function fixture(t, afterWrite = () => {}) {
+function fixture(t, afterWrite = () => {}, beforeQuery, clock = false) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const dir = new URL("../drizzle/", import.meta.url);
   for (const file of readdirSync(dir).filter(name => name.endsWith(".sql")).sort()) {
     db.exec(readFileSync(new URL(file, dir), "utf8"));
   }
+  db.function("fixture_now", () => Date.now());
   const prepare = (sql, args = []) => ({
     bind: (...values) => prepare(sql, values),
     first(column) {
-      const row = db.prepare(sql).get(...args);
+      const read = () => db.prepare(clock ? sql.replaceAll("CAST(unixepoch('subsec') * 1000 AS INTEGER)", "fixture_now()") : sql).get(...args);
+      const wait = beforeQuery?.(sql);
+      if (wait) return wait.then(() => read() ?? null);
+      const row = read();
       if (sql.startsWith("UPDATE")) afterWrite();
       return column ? row?.[column] ?? null : row ?? null;
     },
@@ -100,10 +104,10 @@ test("a fast Worker leaves an in-flight hangup with its claimant", async t => {
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-function observedCall(t) {
+function observedCall(t, controls = {}) {
   const start = Date.UTC(2026, 11, 1);
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start });
-  const { env, db } = fixture(t);
+  const { env, db } = fixture(t, undefined, sql => controls.query?.(sql), true);
   const sockets = [];
   const hangups = [];
   t.mock.method(globalThis, "fetch", (url, init) => {
@@ -118,7 +122,7 @@ function observedCall(t) {
     const socket = new EventTarget();
     socket.accept = () => sockets.push(socket);
     socket.close = () => socket.dispatchEvent(new Event("close"));
-    return { webSocket: socket };
+    return controls.connect ? controls.connect.then(() => ({ webSocket: socket })) : { webSocket: socket };
   });
   const observe = (signal, user = "visitor", origin = "https://site.test") => serverRoute(
     new Request("https://site.test/session/observe", {
@@ -127,7 +131,7 @@ function observedCall(t) {
     }), env, {},
   );
   return {
-    sockets, hangups, observe,
+    sockets, hangups, observe, db, env,
     start: () => startSession(request({ sdp: "v=0" }), env, "visitor"),
     report: () => heartbeat(request({ call: "call1" }), env, "visitor"),
     state: () => db.prepare("SELECT state FROM calls").get().state,
@@ -252,4 +256,89 @@ test("a cached page without observer support gets the reload prompt before openi
   assert.equal(response.status, 409);
   assert.equal((await response.json()).code, "reload_required");
   assert.equal(upstream.mock.callCount(), 0);
+});
+
+test("empty responses leave the original standby deadline in place", async t => {
+  const call = observedCall(t);
+  await call.start();
+  const abort = new AbortController();
+  const watch = call.observe(abort.signal);
+  await settle();
+  await call.advance(20_000);
+  call.event("response.created");
+  call.event("response.done");
+  await settle();
+  assert.equal((await (await call.report()).json()).paidSeconds, 40);
+  abort.abort();
+  await watch;
+});
+
+test("an existing observer hears speech while its successor upgrades", async t => {
+  const controls = {};
+  const call = observedCall(t, controls);
+  await call.start();
+  await call.advance(30_000);
+  await call.report();
+  const abort = new AbortController();
+  const first = call.observe(abort.signal);
+  await settle();
+  await call.advance(2_000);
+  call.event("output_audio_buffer.stopped");
+  await settle();
+  await call.advance(27_000);
+  await call.report();
+  const upgrade = Promise.withResolvers();
+  controls.connect = upgrade.promise;
+  const next = call.observe(abort.signal);
+  await settle();
+  await call.advance(2_000);
+  call.event("input_audio_buffer.speech_started");
+  await settle();
+  await call.advance(31_000);
+  assert.equal((await call.report()).status, 200);
+  assert.deepEqual(call.hangups, []);
+  upgrade.resolve();
+  await settle();
+  abort.abort();
+  await Promise.all([first, next]);
+});
+
+test("a sweep and heartbeat defer to the observer's in-flight activity", async t => {
+  const controls = {};
+  const call = observedCall(t, controls);
+  await call.start();
+  await call.advance(40_000);
+  await call.report();
+  const abort = new AbortController();
+  const watch = call.observe(abort.signal);
+  await settle();
+  const write = Promise.withResolvers();
+  controls.query = sql => sql.startsWith("UPDATE calls SET standby_until") ? write.promise : null;
+  await call.advance(19_800);
+  call.event("input_audio_buffer.speech_started");
+  await settle();
+  await call.advance(200);
+  const pending = [];
+  scheduleSweep(call.env, { waitUntil: p => pending.push(p) });
+  assert.equal((await call.report()).status, 200);
+  await Promise.all(pending);
+  assert.deepEqual(call.hangups, []);
+  write.resolve();
+  await settle();
+  abort.abort();
+  await watch;
+});
+
+test("a connected observer enforces quiet without D1 or another request", async t => {
+  const controls = {};
+  const call = observedCall(t, controls);
+  await call.start();
+  await call.advance(40_000);
+  await call.report();
+  const watch = call.observe();
+  await settle();
+  controls.query = () => { throw Error("D1 unavailable"); };
+  await call.advance(20_000);
+  assert.deepEqual(call.hangups, [60_000]);
+  await watch;
 });
