@@ -30,7 +30,7 @@ async function probe(mode) {
         default: return route.fulfill({ path: resolve(assets, "." + (url.pathname === "/" ? "/index.html" : url.pathname)) });
       }
     });
-    await page.addInitScript(() => {
+    await page.addInitScript(mode => {
       localStorage.setItem("sidekick.talkMode", "pushToTalk");
       localStorage.setItem("sidekick.voiceShortcuts", JSON.stringify({ mode: "tap" }));
       window.commits = 0;
@@ -38,7 +38,7 @@ async function probe(mode) {
         const audio = new AudioContext();
         const source = audio.createOscillator();
         const gain = audio.createGain();
-        gain.gain.value = 0;
+        gain.gain.value = mode === "quiet-speech" ? 0.003 : 0;
         window.volume = gain.gain;
         const dest = audio.createMediaStreamDestination();
         source.connect(gain).connect(dest);
@@ -55,7 +55,7 @@ async function probe(mode) {
               const e = JSON.parse(data);
               if (e.type === "input_audio_buffer.commit") window.commits++;
               if (e.type === "response.create") window.replyMetadata = e.response.metadata;
-              if (e.type === "response.create" && !window.commits) {
+              if (e.type === "response.create" && !window.commits && mode !== "greeting-stall") {
                 const response = { id: "greeting", metadata: e.response.metadata, status: "completed" };
                 queueMicrotask(() => {
                   for (const type of ["response.created", "response.done"]) this.onmessage({ data: JSON.stringify({ type, response }) });
@@ -67,6 +67,7 @@ async function probe(mode) {
           window.responseStarted = metadata => this.channel.onmessage({ data: JSON.stringify({
             type: "response.created", response: { id: "answer", metadata },
           }) });
+          window.receive = event => this.channel.onmessage({ data: JSON.stringify(event) });
           return this.channel;
         }
         createOffer() { return { type: "offer", sdp: "v=0" }; }
@@ -76,12 +77,28 @@ async function probe(mode) {
           this.channel.onopen();
           this.channel.onmessage({ data: JSON.stringify({ type: "session.created", session: { tools: [{ name: "get_weather" }] } }) });
         }
+        async getStats() {
+          return new Map([["remote", { type: "inbound-rtp", kind: "audio", audioLevel: window.remoteVolume || 0 }]]);
+        }
         close() {}
       };
-    });
+    }, mode);
     await page.clock.install();
     await page.goto(origin);
     await page.click("#call");
+    const advance = async ms => {
+      for (let left = ms; left > 0; left -= 1000) {
+        await page.clock.fastForward(Math.min(left, 1000));
+        await page.waitForTimeout(3);
+      }
+    };
+    if (mode === "greeting-stall") {
+      await page.waitForFunction(() => window.replyMetadata);
+      await page.evaluate(() => window.responseStarted(window.replyMetadata));
+      await advance(46_000);
+      assert.deepEqual(ended, ["tap-test"]);
+      return;
+    }
     await page.waitForSelector('[data-voice-state="listening"]');
     await page.click("#call");
     const speaking = mode === "pause" || mode === "hard-cap";
@@ -92,12 +109,18 @@ async function probe(mode) {
     }));
     // Let physical Web Audio samples reach the track before advancing the browser timers.
     await page.waitForTimeout(150);
-    const advance = async ms => {
-      for (let left = ms; left > 0; left -= 1000) {
-        await page.clock.fastForward(Math.min(left, 1000));
-        await page.waitForTimeout(3);
-      }
-    };
+    if (mode === "quiet-speech") {
+      await advance(58_000);
+      await page.evaluate(() => { window.volume.value = 0.015; });
+      await page.waitForTimeout(150);
+      await advance(2000);
+      assert.deepEqual(await snapshot(), { state: "hearing", mic: true, commits: 0 });
+      await page.evaluate(() => { window.volume.value = 0.003; });
+      await page.waitForTimeout(150);
+      await page.clock.runFor(1200);
+      assert.deepEqual(await snapshot(), { state: "thinking", mic: false, commits: 1 });
+      return;
+    }
     await advance(60_000);
     console.log(mode, "at recording limit", await snapshot());
     if (speaking) {
@@ -116,6 +139,46 @@ async function probe(mode) {
     } else {
       assert.equal((await snapshot()).commits, 1);
       await advance(10_000);
+      if (mode === "confirmed-late" || mode === "confirmed-unanswered") {
+        await page.evaluate(() => {
+          window.receive({ type: "input_audio_buffer.committed", item_id: "question" });
+          window.receive({ type: "conversation.item.input_audio_transcription.completed", item_id: "question", transcript: "What did you hear?" });
+        });
+        await advance(7000);
+        assert.deepEqual(ended, []);
+        if (mode === "confirmed-late") {
+          await page.evaluate(() => window.responseStarted(window.replyMetadata));
+          await advance(30_000);
+          assert.deepEqual(ended, []);
+        } else {
+          await advance(29_000);
+          assert.deepEqual(ended, ["tap-test"]);
+        }
+        return;
+      }
+      if (mode === "long-audio" || mode === "tool-progress") {
+        await page.evaluate(() => window.responseStarted(window.replyMetadata));
+        if (mode === "long-audio") {
+          await page.evaluate(() => {
+            window.remoteVolume = 0.1;
+            window.receive({ type: "output_audio_buffer.started", response_id: "answer" });
+          });
+          await advance(100_000);
+          assert.deepEqual(ended, []);
+          await page.evaluate(() => { window.remoteVolume = 0; });
+        } else {
+          for (let i = 0; i < 3; i++) {
+            await advance(35_000);
+            await page.evaluate(() => window.receive({
+              type: "response.function_call_arguments.delta", response_id: "answer", call_id: "lookup", delta: "part",
+            }));
+            assert.deepEqual(ended, []);
+          }
+        }
+        await advance(47_000);
+        assert.deepEqual(ended, ["tap-test"]);
+        return;
+      }
       if (mode === "reply-started") {
         await page.evaluate(() => window.responseStarted(window.replyMetadata));
         await advance(10_000);
@@ -140,7 +203,7 @@ async function probe(mode) {
 }
 
 try {
-  for (const mode of process.argv.slice(2).length ? process.argv.slice(2) : ["pause", "hard-cap", "no-reply", "reply-started"]) {
+  for (const mode of process.argv.slice(2).length ? process.argv.slice(2) : ["pause", "hard-cap", "no-reply", "reply-started", "quiet-speech", "confirmed-late", "confirmed-unanswered", "greeting-stall", "long-audio", "tool-progress"]) {
     try { await probe(mode); }
     catch (error) { console.error(mode, error); process.exitCode = 1; }
   }
