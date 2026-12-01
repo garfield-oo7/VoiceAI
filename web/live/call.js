@@ -8,7 +8,7 @@ import { finishSpeech, followSpeech, heardWords, listenSpeech, renderSpeech, spe
 import { cue, measureLevel, render, setStatus, startLevels, stopLevels } from "./stage.js";
 import { runTool } from "./tools.js";
 import {
-  audioUnlock, currentCall, EVENT, ITEM, openMic, openPeer, plainError, playSpeaker, refreshSoundOutputs, refuseVoice,
+  audioUnlock, currentCall, EVENT, hasSettings, ITEM, openMic, openPeer, plainError, playSpeaker, refreshSoundOutputs, refuseVoice,
   send, sendConversationItem, setCurrentCall, speaker, voiceRefused, warmSession,
 } from "./transport.js";
 
@@ -611,8 +611,8 @@ function handleEvent(call, event) {
       }
       break;
     case EVENT.sessionCreated:
-      // On the Site the call's settings arrive in its first session.updated; session.created still shows the defaults.
-      if (!access.voiceRelay) adoptSession(call, event.session);
+      // On the Site the call's settings usually arrive in its first session.updated; session.created shows the defaults.
+      if (!access.voiceRelay || hasSettings(event)) adoptSession(call, event.session);
       break;
     case EVENT.sessionUpdated:
       if (!call.updating?.sent) {

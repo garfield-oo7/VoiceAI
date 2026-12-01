@@ -204,9 +204,14 @@ function takeSession(options, signal) {
   return entry.session.catch(() => mintSession(options, signal));
 }
 
-function isSessionUpdated(data) {
+/** A Site call's settings are in effect: its first session.updated, or a session.created that already has its tools. */
+export function hasSettings(event) {
+  return event.type === EVENT.sessionUpdated || (event.type === EVENT.sessionCreated && Boolean(event.session?.tools?.length));
+}
+
+function settingsArrived(data) {
   try {
-    return JSON.parse(data).type === EVENT.sessionUpdated;
+    return hasSettings(JSON.parse(data));
   } catch {
     return false;
   }
@@ -232,14 +237,14 @@ export async function openPeer(call, { options, signal, onMessage, onTrack, onLo
   const current = () => currentCall === call && call.peer === peer;
   let open = false;
   let lost = false;
-  // On the Site the call's settings are applied just after the channel opens (session.updated): nothing goes before.
+  // On the Site the call's settings are applied just after the channel opens: nothing goes before they are.
   let configured = !access.voiceRelay;
   let ready = () => {};
   peer.ontrack = (event) => {
     if (current()) onTrack(event);
   };
   channel.onmessage = ({ data }) => {
-    if (!configured && isSessionUpdated(data)) {
+    if (!configured && settingsArrived(data)) {
       configured = true;
       ready();
     }

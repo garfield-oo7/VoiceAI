@@ -72,7 +72,7 @@ export type Created = { ok: true; id: string; sdp: string } | { ok: false; statu
 /**
  * Admit a new call for `user`: take one session and its first slice of voice time, then `create` it at OpenAI. The
  * reservations are given back only when OpenAI refused the call or was never reached. The call is recorded before its
- * answer goes back, and the user's earlier calls are hung up: one live call each.
+ * answer goes back. A user's calls at once all draw on the same voice time.
  */
 export async function admitCall(
   env: Cloudflare.Env, user: string, create: () => Promise<Created>,
@@ -109,9 +109,6 @@ export async function admitCall(
     await hangUpAtOpenAI(env, call.id);
     throw error;
   }
-  const { results } = await db.prepare("SELECT id FROM calls WHERE user = ? AND state = 'live' AND id != ?")
-    .bind(user, call.id).all<{ id: string }>();
-  await Promise.all(results.map(({ id }) => endCall(env, id)));
   return { ok: true, call, sdp: created.sdp };
 }
 
@@ -147,10 +144,15 @@ export async function reportIn(env: Cloudflare.Env, user: string, id: unknown) {
     const latest = await readCall(db, call.id);
     return latest?.state === "live" ? paid(latest, now) : over();
   }
-  const charged = await reserve(env, user, "voiceSeconds", LIMITS.sliceSeconds, { partial: true });
-  const short = SLICE_MS - (charged instanceof Response ? 0 : charged.amount * 1000);
-  if (short) {
-    await db.prepare("UPDATE calls SET paid_until = paid_until - ? WHERE id = ?").bind(short, call.id).run();
+  const shrink = (ms: number) => db.prepare("UPDATE calls SET paid_until = paid_until - ? WHERE id = ?").bind(ms, call.id).run();
+  let charged: Awaited<ReturnType<typeof reserve>>;
+  try {
+    charged = await reserve(env, user, "voiceSeconds", LIMITS.sliceSeconds, { partial: true });
+  } catch (error) {
+    await shrink(SLICE_MS);
+    throw error;
   }
+  const short = SLICE_MS - (charged instanceof Response ? 0 : charged.amount * 1000);
+  if (short) await shrink(short);
   return charged instanceof Response ? charged : paid({ ...extended, paidUntil: extended.paidUntil - short }, now);
 }
