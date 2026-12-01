@@ -10,9 +10,9 @@ export const LIMITS = {
   /**
    * Everyone together, per Singapore day. Voice time is paid ahead in slices, and the worker hangs up a call whose
    * paid time ran out at the next request it serves. With no request at all to notice, OpenAI still ends every call
-   * at 60 minutes, so the worst case for voice is `sessions` calls of 60 minutes: 30 hours a day.
+   * at 60 minutes, so the worst case for voice is `sessions` calls of 60 minutes: 150 hours a day.
    */
-  everyone: { voiceSeconds: 120 * 60, chats: 1500, sessions: 30 },
+  everyone: { voiceSeconds: 600 * 60, chats: 1500, sessions: 150 },
   /** Voice time is paid this much at a time: when a call starts, and then each time its page reports in. */
   sliceSeconds: 30,
   /** After OpenAI answers that the project's spend limit is reached, the Site waits this long before asking it again. */
