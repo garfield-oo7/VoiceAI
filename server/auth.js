@@ -1,7 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import dotenv from "dotenv";
 import express, { Router } from "express";
-import { findGuest, leaving, signIn, touch, wipe } from "./guests.js";
+import { findGuest, leaving, sameKey, signIn, touch, wipe } from "./guests.js";
 
 // The only file that reads process.env (bar PORT and SIDEKICK_TRIP_DIR). Everything that spends a key gets it from the
 // request's principal as `env`, with no default, so a path that forgets to pass one throws instead of spending the
@@ -182,30 +182,34 @@ async function keyWorks(key) {
 
 /**
  * Start a guest session on the caller's own OpenAI key, or carry on the one this browser's cookie names when it is on
- * the same key. A different key on this browser is a different person: the old session is wiped.
+ * the same key. A different key on this browser is a different person: the old session is wiped. Carrying on (each
+ * page load asks for the key again) neither counts as a sign-in nor asks OpenAI again: the key was proven at the start.
  */
 authRouter.post("/guest", express.json({ limit: "1kb" }), async (req, res) => {
   res.set("Cache-Control", "no-store");
   if (!privateLink(req)) return res.status(400).json({ error: "Open Sidekick over https to use your own key." });
-  if (overLimit(guestTries, req, res, GUEST_SIGN_INS)) {
-    return res.status(429).json({ error: "Too many sign-ins. Wait ten minutes, then try again." });
-  }
-  guestTries.get(req.ip).count++;
-  const key = req.body?.key;
-  if (typeof key !== "string" || !/^\S{20,300}$/.test(key.trim())) {
-    return res.status(400).json({ error: "Paste an OpenAI API key. It starts with sk-.", code: "key_rejected" });
-  }
-  try {
-    if (!await keyWorks(key.trim())) {
-      return res.status(401).json({ error: "OpenAI didn't accept that key. Check it and try again.", code: "key_rejected" });
+  const key = typeof req.body?.key === "string" ? req.body.key.trim() : "";
+  const current = req.principal?.kind === "guest" ? req.principal.session : null;
+  if (!sameKey(current, key)) {
+    if (overLimit(guestTries, req, res, GUEST_SIGN_INS)) {
+      return res.status(429).json({ error: "Too many sign-ins. Wait ten minutes, then try again." });
     }
-  } catch (error) {
-    console.error("Guest key check failed.", error.name);
-    return res.status(502).json({ error: "Couldn't reach OpenAI to check the key. Try again." });
+    guestTries.get(req.ip).count++;
+    if (!/^\S{20,300}$/.test(key)) {
+      return res.status(400).json({ error: "Paste an OpenAI API key. It starts with sk-.", code: "key_rejected" });
+    }
+    try {
+      if (!await keyWorks(key)) {
+        return res.status(401).json({ error: "OpenAI didn't accept that key. Check it and try again.", code: "key_rejected" });
+      }
+    } catch (error) {
+      console.error("Guest key check failed.", error.name);
+      return res.status(502).json({ error: "Couldn't reach OpenAI to check the key. Try again." });
+    }
   }
   let session;
   try {
-    session = await signIn(req.principal?.kind === "guest" ? req.principal.session : null, key.trim());
+    session = await signIn(current, key);
   } catch (error) {
     return res.status(error.status ?? 500).json({ error: error.message });
   }

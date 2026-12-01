@@ -63,12 +63,15 @@ function openGuest(key) {
   return session;
 }
 
+/** True when `key` is the one `current` (this browser's live session, or null) was opened with, and so already proven. */
+export const sameKey = (current, key) => Boolean(current && !current.closing && current.keyTag === keyTag(key));
+
 /**
  * The session for a guest signing in on this browser with a key already proven to work: the browser's `current`
  * session when it is on the same key, else a new one. A different key is a different person, so `current` is wiped.
  */
 export async function signIn(current, key) {
-  if (current && !current.closing && current.keyTag === keyTag(key)) return current;
+  if (sameKey(current, key)) return current;
   if (current) await wipe(current, "another key signed in");
   return openGuest(key);
 }
