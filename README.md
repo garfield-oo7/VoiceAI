@@ -99,9 +99,21 @@ A phone browser needs HTTPS for the microphone and camera. Run `npx localtunnel 
 | `OPENAI_MAX_MODEL` | no | `gpt-6.2-sol` |
 | `PORT` | no | `3000` |
 
-On the ChatGPT Site: Sidekick → More actions → Settings → Environment variables. Add the keys, mark them secret, then republish.
-
 Darian is an ElevenLabs Voice Library voice. Use a plan that can call that voice, or set `ELEVENLABS_VOICE_ID` to one your key can use.
+
+## On the ChatGPT Site
+
+The Site runs the live voice assistant (voice, typed chat with web lookup, the weather, the scrapbook) on the owner's key. Visitors sign in with ChatGPT. Books, attachments, Create, the XIAO camera and the Library are left out there, and their routes answer 404.
+
+Set these under Sidekick → More actions → Settings → Environment variables, then republish:
+
+| Variable | Required | Notes |
+| --- | --- | --- |
+| `OPENAI_API_KEY` | yes, secret | pays for every visitor |
+| `OPEN_UNTIL` | yes | when the open week ends, such as `2026-12-09T00:00:00+08:00`. Unset or past: the Site says the week has ended and spends nothing |
+| `OPENAI_REALTIME_MODEL` | no | `gpt-realtime-2.1` |
+
+The daily limits per person and for everyone live in [site/worker/open-week.ts](site/worker/open-week.ts), counted per Singapore day in D1 (migration `site/drizzle/0001_*.sql`). A live call reports its minutes every 30 seconds and ends when today's voice time runs out. When OpenAI answers that the project's spend limit is reached, the Site says the week is paused and asks OpenAI again only after 10 minutes.
 
 ## Create API
 
@@ -119,14 +131,14 @@ Both text routes accept an optional `style` object: `instructions` (up to 500 ch
 | Detailed | `detailed` | `gpt-6.1-terra` | Medium | 90 seconds | `OPENAI_DETAILED_MODEL` |
 | Most detailed | `max` | `gpt-6.2-sol` | Medium | 150 seconds | `OPENAI_MAX_MODEL` |
 
-The owner prompt for Create lives in [server/prompts/create-system.md](server/prompts/create-system.md). Express reads it at startup. For the Site worker, run `npm --prefix site run sync-prompt` before building and commit `site/worker/create-system-prompt.ts`.
+The owner prompt for Create lives in [server/prompts/create-system.md](server/prompts/create-system.md). Express reads it at startup.
 
 ## In the repo
 
 - `server/` mints the Realtime session, proxies the [NEA two-hour forecast](https://api-open.data.gov.sg/v2/real-time/api/two-hr-forecast), saves memories, and relays XIAO frames at `POST /frame` and `GET /frame.jpg`.
 - `web/` is the phone-first app. No build step.
 - `web/create/` is the collage, storybook, and social-video studio.
-- `site/` is the same app packaged for ChatGPT Sites.
+- `site/` is the live assistant packaged for ChatGPT Sites. `npm --prefix site run sync:web` copies the app from `web/`.
 - `firmware/xiao_esp32s3/` is the camera sketch.
 - `docs/demo-script.md` is the two-minute stage script.
 - `docs/demo.mp4` is the clip at the top of this page. `docs/xiao.jpg` is the camera photo.
