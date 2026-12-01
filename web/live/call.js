@@ -591,8 +591,10 @@ function handleEvent(call, event) {
     }
     case EVENT.playbackStopped:
     case EVENT.playbackCleared:
-      // The end of a stopped reply's audio that never became the output (or an older one) leaves the playing reply alone.
-      if (call.output && call.output.responseId !== event.response_id) break;
+      // The end of a stopped reply's audio that never became the output leaves the playing reply alone. Any other stop
+      // ends the output: when a tool's answer follows its "Let me check" without a gap, the server sends one started
+      // (for the preamble) and one stopped (for the answer).
+      if (call.output && call.output.responseId !== event.response_id && call.cancelled.has(event.response_id)) break;
       call.output = null;
       speaker.muted = false;
       if (call.mic.echoGuard) {
