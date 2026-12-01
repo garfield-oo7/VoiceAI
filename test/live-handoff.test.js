@@ -185,7 +185,11 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   assert.deepEqual(JSON.parse(first.channel.sent[4].item.output), { answer: "Open today", sources: ["Opening hours"] });
   backend({ type: "response.created", response: { id: "answer" } });
   backend({ type: "response.completed", response: { id: "answer" } });
-  first.event({ type: "session.input_transcript.delta", delta: "I'm in Bedok.", start_ms: 0 });
+  first.event({ type: "session.input_transcript.delta", delta: "I'm in ", start_ms: 0 });
+  first.event({ type: "error", error: { message: "temporary error" } });
+  assert.equal(element("#status").textContent, "temporary error");
+  first.event({ type: "session.input_transcript.delta", delta: "Bedok.", start_ms: 1 });
+  assert.notEqual(element("#status").textContent, "temporary error");
   active.live.sample({ mic: 0, remote: 0.1, audible: true });
   first.event({ type: "session.output_transcript.delta", delta: "Got it.", start_ms: 1 });
   assert.equal(active.conversation.turns.at(-1).sources[0].url, "https://example.org/hours");
