@@ -23,3 +23,15 @@ export const siteState = sqliteTable("site_state", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),
 });
+
+/**
+ * Open-week voice calls: one row per Realtime call the worker opened. A call may run until `paid_until` (ms since
+ * the epoch), which only grows as its voice time is charged; past it, or once the week closes, the worker hangs it up.
+ */
+export const calls = sqliteTable("calls", {
+  id: text("id").primaryKey(),
+  user: text("user").notNull(),
+  day: text("day").notNull(),
+  paidUntil: integer("paid_until").notNull(),
+  state: text("state", { enum: ["live", "ended"] }).notNull(),
+}, (table) => [index("calls_state_paid_until").on(table.state, table.paidUntil)]);

@@ -15,6 +15,8 @@ import {
 const MIC_RESUME_DELAY_MS = 400;
 /** A time report that failed to arrive is sent again after this long. */
 const METER_RETRY_SECONDS = 5;
+/** A metered call reports in this long before its paid time runs out. */
+const METER_LEAD_SECONDS = 20;
 /** A mic that takes longer than this to arrive is waiting on the browser's permission prompt. */
 const MIC_PROMPT_MS = 300;
 /**
@@ -684,6 +686,7 @@ export function stopCall(message = "Stopped", state = "idle", { retry = false } 
   finishSpeech(call);
   clearTimeout(call.micResumeTimer);
   clearTimeout(call.meterTimer);
+  clearTimeout(call.paidTimer);
   call.channel?.close();
   call.peer?.close();
   stopTracks(call.micStream);
@@ -716,30 +719,50 @@ function failCall(call, error) {
 }
 
 /**
- * Report a live call's time to a server that counts it (the Site asks for this when it mints the session). Each
- * report pays for the time until the next; a refusal (today's voice time is used up, or Sidekick closed) ends the call.
- * A report that fails to arrive is sent again shortly.
+ * Keep a call the Site opened paid for (`grant` is /session's answer: the call's id and how many seconds are paid).
+ * The page reports in a little before the paid time runs out, and each answer says how long the call is paid for now.
+ * The call ends when that time passes without a fresh answer, or when the server says it is over (a daily limit, the
+ * week closed, or the call hung up). Each connection meters its own call; a reconnect starts a new one.
  */
-function startMeter(call) {
-  call.metered = true;
+function meter(call, attempt, { call: id, paidSeconds }) {
+  clearTimeout(call.meterTimer);
+  const current = () => currentCall === call && call.attempt === attempt;
+  const paidFor = (seconds) => {
+    clearTimeout(call.paidTimer);
+    call.paidTimer = setTimeout(() => {
+      if (current()) stopCall("Sidekick couldn't keep the call going. Tap Retry.", "error", { retry: true });
+    }, seconds * 1000);
+  };
+  const nextReport = (seconds) => {
+    call.meterTimer = setTimeout(report, Math.max(1, seconds - METER_LEAD_SECONDS) * 1000);
+  };
   const report = async () => {
-    let next = METER_RETRY_SECONDS;
+    if (!current()) return;
     try {
-      const response = await api(API.heartbeat, { method: "POST", signal: call.abort.signal });
+      const response = await api(API.heartbeat, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ call: id }),
+        signal: attempt.signal,
+      });
       const body = await response.json().catch(() => ({}));
-      if (body.final && body.error) {
-        refuseVoice(body.error);
-        if (currentCall === call) stopCall(body.error, "error");
-        return;
+      if (!current()) return;
+      if (response.ok && body.paidSeconds > 0) {
+        paidFor(body.paidSeconds);
+        return nextReport(body.paidSeconds);
       }
-      if (response.ok && body.grantedSeconds > 0) next = body.grantedSeconds;
+      if (body.final || response.status === 503) {
+        if (body.final && body.code !== "call_ended") refuseVoice(body.error);
+        return stopCall(body.error || "Voice isn't available right now. Please try again later.", "error", { retry: body.code === "call_ended" });
+      }
     } catch (error) {
-      if (call.abort.signal.aborted) return;
+      if (attempt.signal.aborted) return;
       console.warn("Could not report the call's time.", error);
     }
-    if (currentCall === call) call.meterTimer = setTimeout(report, next * 1000);
+    if (current()) call.meterTimer = setTimeout(report, METER_RETRY_SECONDS * 1000);
   };
-  void report();
+  paidFor(paidSeconds);
+  nextReport(paidSeconds);
 }
 
 export async function startCall() {
@@ -833,6 +856,7 @@ async function connect(call, { fresh = false } = {}) {
       measureLevel("remote", speaker.srcObject);
     },
     onLost: () => linkLost(call),
+    onPaid: (grant) => meter(call, attempt, grant),
   });
   const { peer, sender } = call;
   const attached = mic.then(async (stream) => {
@@ -859,7 +883,6 @@ async function connect(call, { fresh = false } = {}) {
     throw new Error("The voice connection closed while connecting");
   }
   call.link = "live";
-  if (call.heartbeatSeconds && !call.metered) startMeter(call);
   reconcileSettings(call);
   if (!call.wasLive) {
     call.wasLive = true;

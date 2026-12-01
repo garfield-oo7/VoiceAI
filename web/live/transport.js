@@ -33,7 +33,7 @@ export const ITEM = {
   toolCall: "function_call",
   toolOutput: "function_call_output",
 };
-import { api } from "../auth.js";
+import { access, api } from "../auth.js";
 import { API } from "../shared.js";
 
 const SINK_KEY = "sidekick.sinkId";
@@ -154,20 +154,28 @@ export function openMic() {
   });
 }
 
-async function mintSession(options, signal) {
+/** POST `body` to /session: its answer when it carries `field`, else the error to throw (a refusal is final). */
+async function askSession(body, field, signal) {
   const response = await api(API.session, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(options),
+    body: JSON.stringify(body),
     signal,
   });
-  const body = await response.json().catch(() => ({}));
-  if (response.ok && body.value) return body;
-  if (body.final && body.error) {
-    refuseVoice(body.error);
-    throw plain(body.error, { final: true });
+  const answer = await response.json().catch(() => ({}));
+  if (response.ok && answer[field]) return answer;
+  if (answer.final && answer.error) {
+    refuseVoice(answer.error);
+    throw plain(answer.error, { final: true });
   }
+  // On the Site a 503 means Sidekick is unavailable for now: retrying would only ask again.
+  if (response.status === 503 && access.voiceRelay) throw plain("Voice isn't available right now. Please try again later.", { final: true });
   throw plain(response.status === 503 ? "Voice isn't set up on this server yet." : "Sidekick couldn't start a voice session. Tap Retry.");
+}
+
+/** A client secret for a call the page opens with OpenAI itself (the Express server). */
+function mintSession(options, signal) {
+  return askSession(options, "value", signal);
 }
 
 /** A session minted before the tap, for the options it was minted with: Start then skips the mint (about 0.5 s). */
@@ -175,7 +183,8 @@ let warm = null;
 
 /** Mint a session ahead for `options`, unless a fresh one for them is already held or on its way. */
 export function warmSession(options) {
-  if (voiceRefused) return;
+  // The Site opens each call itself from the page's offer, so there is nothing to make ahead.
+  if (voiceRefused || access.voiceRelay) return;
   const key = JSON.stringify(options);
   if (warm?.key === key && Date.now() < warm.usableUntil) return;
   const entry = { key, usableUntil: Infinity, session: mintSession(options) };
@@ -196,16 +205,18 @@ function takeSession(options, signal) {
 }
 
 /**
- * Open a Realtime session on a new peer for `call`, on the session minted ahead unless `fresh`. The session and the
+ * Open a Realtime session on a new peer for `call`, on the session minted ahead unless `fresh`. On the Site
+ * (`access.voiceRelay`) the offer goes to /session instead, which opens the call and answers with its SDP answer, its
+ * id and how long it is paid for; `onPaid` gets those as soon as they arrive, before the call is live. The session and the
  * offer start together, and the peer offers an audio sender with no track yet: the mic joins it by replaceTrack
  * whenever the caller has one, so a permission prompt never holds up the connection. `call.peer`, `call.channel` and `call.sender` are set at once, so stopping the call
  * closes them. Resolves when the data channel opens; rejects (plain words via plainError) on any failure before that.
  * After that, a lost connection is reported once through `onLost`. Every handler ignores a peer that is no longer the call's.
  */
-export async function openPeer(call, { options, signal, onMessage, onTrack, onLost, fresh = false }) {
-  const session = fresh ? mintSession(options, signal) : takeSession(options, signal);
+export async function openPeer(call, { options, signal, onMessage, onTrack, onLost, onPaid, fresh = false }) {
+  const session = access.voiceRelay ? null : fresh ? mintSession(options, signal) : takeSession(options, signal);
   // It is awaited only after the offer is made; this keeps an early failure from reading as unhandled meanwhile.
-  session.catch(() => {});
+  session?.catch(() => {});
   const peer = new RTCPeerConnection();
   const { sender } = peer.addTransceiver("audio", { direction: "sendrecv" });
   const channel = peer.createDataChannel(API.channel);
@@ -247,17 +258,22 @@ export async function openPeer(call, { options, signal, onMessage, onTrack, onLo
   const negotiated = (async () => {
     const offer = await peer.createOffer();
     await peer.setLocalDescription(offer);
-    const { value, heartbeat } = await session;
-    // A server that counts voice time asks the live call to report in every `heartbeat` seconds.
-    call.heartbeatSeconds = heartbeat;
-    const answer = await fetch(API.calls, {
-      method: "POST",
-      body: offer.sdp,
-      headers: { Authorization: "Bearer " + value, "Content-Type": "application/sdp" },
-      signal,
-    });
-    const sdp = await answer.text();
-    if (!answer.ok) throw plain("OpenAI didn't accept the voice connection. Tap Retry.");
+    let sdp;
+    if (access.voiceRelay) {
+      const relayed = await askSession({ ...options, sdp: offer.sdp }, "sdp", signal);
+      onPaid?.(relayed);
+      sdp = relayed.sdp;
+    } else {
+      const { value } = await session;
+      const answer = await fetch(API.calls, {
+        method: "POST",
+        body: offer.sdp,
+        headers: { Authorization: "Bearer " + value, "Content-Type": "application/sdp" },
+        signal,
+      });
+      sdp = await answer.text();
+      if (!answer.ok) throw plain("OpenAI didn't accept the voice connection. Tap Retry.");
+    }
     if (current()) await peer.setRemoteDescription({ type: "answer", sdp });
   })();
   let timer;

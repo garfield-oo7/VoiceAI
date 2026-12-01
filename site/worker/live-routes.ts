@@ -1,35 +1,30 @@
 import { z } from "zod";
 import {
   CHAT_INSTRUCTIONS, CHAT_ROUNDS, INSTRUCTIONS, LOOKUP_CONTEXT_LENGTH, LOOKUP_QUERY_LENGTH, LOOKUP_TOOL, MEMORY_TOOL,
-  OPENAI_API, TEXT_FALLBACK_MODEL, TEXT_MODEL, WEATHER_TOOL, WEB_SEARCH_TOOL, chatInput, chatMessages, lookup, readOutput,
+  TEXT_FALLBACK_MODEL, TEXT_MODEL, WEATHER_TOOL, WEB_SEARCH_TOOL, chatInput, chatMessages, lookup, readOutput,
   rejectedModel, voiceInstructions,
 } from "../lib/assistant.mjs";
 import { FALLBACK_MODEL, realtimeAudio, realtimeOptions } from "../lib/realtime-options.mjs";
-import {
-  LIMITS, NOTICE, SIGN_IN, SIGN_OUT, lacks, pause, refusal, release, reserve, spendLimitReached, visitor, weekState,
-} from "./open-week";
+import { admitCall, reportIn, type Created } from "./calls";
+import { NOTICE, SIGN_IN, SIGN_OUT, pause, refusal, release, reserve, spendLimitReached, visitor, weekState } from "./open-week";
+import { NotSent, apiKey, openai, paidFetch } from "./openai";
 
 const FORECAST_URL = "https://api-open.data.gov.sg/v2/real-time/api/two-hr-forecast";
 const VOICE_TOOLS = [WEATHER_TOOL, MEMORY_TOOL, LOOKUP_TOOL];
 const CHAT_BODY_LIMIT = 2_000_000;
 const LOOKUP_BODY_LIMIT = 16_000;
+const SDP_LENGTH = 12_000;
+/** A typed chat answers in at most this many tokens, and searches the web at most once per round. */
+const CHAT_OUTPUT_TOKENS = 2000;
+const CHAT_SEARCHES = CHAT_ROUNDS - 1;
 /** What the Site leaves out of the app: books and attachments, Create, the XIAO camera, and the shared Library. */
 const HIDDEN = ["attach", "create", "xiao", "library"];
 const noStore = { "Cache-Control": "no-store" };
 
 type OpenAIResult = { ok: boolean; status: number; body: { error?: { code?: string } } & Record<string, unknown> };
 
-/** The OpenAI API: api.openai.com, or in a local preview OPENAI_BASE_URL (a stand-in for testing failures). */
-function openai(env: Cloudflare.Env) {
-  return (import.meta.env.DEV && env.OPENAI_BASE_URL?.trim()) || OPENAI_API;
-}
-
-function apiKey(env: Cloudflare.Env) {
-  return env.OPENAI_API_KEY?.trim() || null;
-}
-
 async function postOpenAI(env: Cloudflare.Env, path: string, payload: unknown, signal: AbortSignal): Promise<OpenAIResult> {
-  const response = await fetch(openai(env) + path, {
+  const response = await paidFetch(env)(openai(env) + path, {
     method: "POST",
     headers: { Authorization: `Bearer ${apiKey(env)}`, "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -70,7 +65,10 @@ async function paused(env: Cloudflare.Env) {
   return refusal("paused");
 }
 
-/** Who this visitor is and what the page may show: a sign-in link, the app, or the notice that the week is over. */
+/**
+ * Who this visitor is and what the page may show: a sign-in link, the app, or the notice that the week is over.
+ * `voiceRelay` tells the page to send its call's SDP offer to /session, which opens the call (no client secret).
+ */
 export async function me(request: Request, env: Cloudflare.Env) {
   const user = visitor(request);
   const state = await weekState(env).catch((error) => {
@@ -83,70 +81,77 @@ export async function me(request: Request, env: Cloudflare.Env) {
   const body = state !== "open"
     ? { kind: user ? "visitor" : null, closed: NOTICE[state] }
     : user
-      ? { kind: "visitor", signOut: SIGN_OUT, hide: HIDDEN }
+      ? { kind: "visitor", signOut: SIGN_OUT, hide: HIDDEN, voiceRelay: true }
       : { kind: null, signIn: SIGN_IN };
   return Response.json(body, { headers: noStore });
 }
 
-async function mintClientSecret(env: Cloudflare.Env, model: string, options: ReturnType<typeof realtimeOptions>) {
-  return postOpenAI(env, "/realtime/client_secrets", {
-    session: {
-      type: "realtime",
-      model,
-      instructions: voiceInstructions(options),
-      output_modalities: ["audio"],
-      audio: realtimeAudio(options),
-      tools: VOICE_TOOLS,
-      tool_choice: "auto",
-    },
-  }, AbortSignal.timeout(12_000));
+/** Open a Realtime call on the owner's key for the page's SDP offer: its id (from Location) and SDP answer. */
+async function createCall(env: Cloudflare.Env, model: string, options: ReturnType<typeof realtimeOptions>, offer: string): Promise<Created> {
+  const form = new FormData();
+  form.set("sdp", offer);
+  form.set("session", JSON.stringify({
+    type: "realtime",
+    model,
+    instructions: voiceInstructions(options),
+    output_modalities: ["audio"],
+    audio: realtimeAudio(options),
+    tools: VOICE_TOOLS,
+    tool_choice: "auto",
+  }));
+  const response = await paidFetch(env)(openai(env) + "/realtime/calls", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey(env)}` },
+    body: form,
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!response.ok) return { ok: false, status: response.status, body: await response.json().catch(() => ({})) as { error?: { code?: string } } };
+  const id = response.headers.get("Location")?.match(/\/realtime\/calls\/([^/?#]+)$/)?.[1];
+  const sdp = await response.text();
+  if (!id) throw new Error("OpenAI answered the call without its id");
+  return { ok: true, id: decodeURIComponent(id), sdp };
 }
 
 /**
- * A voice session for the page, while the visitor has voice time left. It asks the page to report in every
- * `heartbeat` seconds while the call is live; those reports are what count the minutes.
+ * Start a voice call: the page posts its options and SDP offer; the worker opens the call on the owner's key and
+ * answers with the SDP answer, the call's id, and how many seconds of it are paid. Nothing here can open a second call.
  */
 export async function startSession(request: Request, env: Cloudflare.Env, user: string) {
   if (!apiKey(env)) return Response.json({ error: "OPENAI_API_KEY not set" }, { status: 503, headers: noStore });
   const read = await readJson(request, LOOKUP_BODY_LIMIT);
   if (read instanceof Response) return read;
-  const noVoice = await lacks(env, user, "voiceSeconds");
-  if (noVoice) return noVoice;
-  const started = await reserve(env, user, "sessions", 1);
-  if (started instanceof Response) return started;
-
-  const options = realtimeOptions(read.value, env.OPENAI_REALTIME_MODEL);
-  let { model } = options;
-  try {
-    let result = await mintClientSecret(env, model, options);
-    if (!result.ok && model !== FALLBACK_MODEL && rejectedModel(result)) {
-      model = FALLBACK_MODEL;
-      result = await mintClientSecret(env, model, options);
-    }
-    const { value, expires_at: expiresAt } = result.body;
-    if (result.ok && typeof value === "string" && value) {
-      // Seconds the secret stays usable, on the server's clock, so a page can mint one before the user taps Start.
-      const expiresIn = typeof expiresAt === "number" ? Math.floor(expiresAt - Date.now() / 1000) : undefined;
-      return Response.json({ value, model, expiresIn, heartbeat: LIMITS.heartbeatSeconds }, { headers: noStore });
-    }
-    console.error("Realtime client secret request failed", result.status, result.body.error?.code);
-    await release(env, user, "sessions", 1);
-    if (spendLimitReached(result.status, result.body.error?.code)) return await paused(env);
-  } catch (error) {
-    console.error("Realtime client secret request failed", error instanceof Error ? error.name : "UnknownError");
-    await release(env, user, "sessions", 1);
+  const offer = (read.value as { sdp?: unknown } | null)?.sdp;
+  if (typeof offer !== "string" || !offer.startsWith("v=") || offer.length > SDP_LENGTH) {
+    return Response.json({ error: "A WebRTC offer is required." }, { status: 400, headers: noStore });
   }
-  return Response.json({ error: "Could not start an OpenAI Realtime session" }, { status: 502, headers: noStore });
+  const options = realtimeOptions(read.value, env.OPENAI_REALTIME_MODEL);
+  try {
+    const admitted = await admitCall(env, user, async () => {
+      const created = await createCall(env, options.model, options, offer);
+      if (created.ok || options.model === FALLBACK_MODEL || !rejectedModel(created)) return created;
+      return createCall(env, FALLBACK_MODEL, options, offer);
+    });
+    if (admitted.ok) {
+      const { call, sdp } = admitted;
+      const paidSeconds = Math.floor((call.paidUntil - Date.now()) / 1000);
+      return Response.json({ sdp, call: call.id, paidSeconds }, { headers: noStore });
+    }
+    if (admitted.refusal) return admitted.refusal;
+    const failure = admitted.failure as Extract<Created, { ok: false }>;
+    console.error("Realtime call request failed", failure.status, failure.body.error?.code);
+    if (spendLimitReached(failure.status, failure.body.error?.code)) return await paused(env);
+  } catch (error) {
+    if (error instanceof NotSent && error.refusal) return error.refusal;
+    console.error("Realtime call request failed", error instanceof Error ? error.name : "UnknownError");
+  }
+  return Response.json({ error: "Could not start an OpenAI Realtime call" }, { status: 502, headers: noStore });
 }
 
-/**
- * A live call reporting in: it pays for the time up to its next report, or for what is left of today's voice time.
- * `grantedSeconds` is when the page reports next; a refusal ends the call.
- */
-export async function heartbeat(_request: Request, env: Cloudflare.Env, user: string) {
-  const granted = await reserve(env, user, "voiceSeconds", LIMITS.heartbeatSeconds, { partial: true });
-  if (granted instanceof Response) return granted;
-  return Response.json({ grantedSeconds: granted }, { headers: noStore });
+/** A live call's page reporting in with `{ call }`: see reportIn. A report that names no call of this user's gets nothing. */
+export async function heartbeat(request: Request, env: Cloudflare.Env, user: string) {
+  const read = await readJson(request, LOOKUP_BODY_LIMIT);
+  if (read instanceof Response) return read;
+  return reportIn(env, user, (read.value as { call?: unknown } | null)?.call);
 }
 
 /**
@@ -200,7 +205,10 @@ export async function getWeather(request: Request) {
   }
 }
 
-/** The voice call's web lookup: { answer, sources }. */
+/**
+ * The voice call's web lookup: { answer, sources }. The lookup is given back only when OpenAI never got the request
+ * or refused it; one it answered, or was still working on when cut off, counts.
+ */
 export async function lookupRoute(request: Request, env: Cloudflare.Env, user: string) {
   const key = apiKey(env);
   if (!key) return Response.json({ error: "OPENAI_API_KEY not set" }, { status: 503, headers: noStore });
@@ -217,12 +225,14 @@ export async function lookupRoute(request: Request, env: Cloudflare.Env, user: s
   if (taken instanceof Response) return taken;
   try {
     const answer = await lookup(query.trim(), (context as string | undefined)?.trim() || "", {
-      apiKey: key, signal: request.signal, mode: "voice", api: openai(env),
+      apiKey: key, signal: request.signal, mode: "voice", api: openai(env), send: paidFetch(env),
     });
     return Response.json(answer, { headers: noStore });
   } catch (error) {
-    await release(env, user, "lookups", 1);
     const failure = error as { name?: string; openai?: { status: number; code?: string } };
+    const refused = failure.openai && (failure.openai.status < 200 || failure.openai.status > 299);
+    if (error instanceof NotSent || refused) await release(env, user, "lookups", taken);
+    if (error instanceof NotSent && error.refusal) return error.refusal;
     console.error("Lookup failed", failure.name, failure.openai?.status, failure.openai?.code);
     if (failure.openai && spendLimitReached(failure.openai.status, failure.openai.code)) return await paused(env);
     if (failure.name === "TimeoutError") return Response.json({ error: "The lookup took too long." }, { status: 504, headers: noStore });
@@ -236,7 +246,12 @@ function clean(text: unknown, max: number) {
 
 type ToolCall = { type: "function_call"; name: string; arguments: string; call_id: string };
 
-/** Typed chat with web search and the weather; a camera image can be saved to the visitor's scrapbook. */
+/**
+ * Typed chat with web search and the weather; a camera image can be saved to the visitor's scrapbook. Each round may
+ * search the web once, and every search a chat could make is taken from the lookup allowance before it starts (none
+ * left: the chat runs without search). The chat is given back only when OpenAI never got its first request or
+ * refused it; unused searches are given back once every round has answered.
+ */
 export async function chat(request: Request, env: Cloudflare.Env, user: string) {
   const key = apiKey(env);
   if (!key) return Response.json({ error: "OPENAI_API_KEY not set" }, { status: 503, headers: noStore });
@@ -247,16 +262,35 @@ export async function chat(request: Request, env: Cloudflare.Env, user: string) 
   const { turns, image, language } = parsed;
   const taken = await reserve(env, user, "chats", 1);
   if (taken instanceof Response) return taken;
+  const reserved = await reserve(env, user, "lookups", CHAT_SEARCHES, { partial: true });
+  const searches = reserved instanceof Response ? { amount: 0, day: taken.day } : reserved;
+  let searchesLeft = searches.amount;
 
   const instructions = INSTRUCTIONS + realtimeOptions({ language }).languageInstruction + CHAT_INSTRUCTIONS;
   const input: unknown[] = chatMessages(turns, image);
-  const tools = [WEB_SEARCH_TOOL, WEATHER_TOOL, ...(image ? [MEMORY_TOOL] : [])];
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(60_000)]);
   let model = TEXT_MODEL;
-  const ask = (toolChoice: string) => postOpenAI(env, "/responses", {
-    model, instructions, input, tools, store: false, include: ["reasoning.encrypted_content"],
-    tool_choice: toolChoice, parallel_tool_calls: false,
-  }, signal);
+  /** OpenAI took on work this chat pays for: an answer came back, or a request was cut off after it was sent. */
+  let spent = false;
+  const ask = async (toolChoice: string) => {
+    const tools = [...(searchesLeft > 0 ? [WEB_SEARCH_TOOL] : []), WEATHER_TOOL, ...(image ? [MEMORY_TOOL] : [])];
+    try {
+      const result = await postOpenAI(env, "/responses", {
+        model, instructions, input, tools, store: false, include: ["reasoning.encrypted_content"],
+        tool_choice: toolChoice, parallel_tool_calls: false, reasoning: { effort: "low" },
+        max_output_tokens: CHAT_OUTPUT_TOKENS, max_tool_calls: 1,
+      }, signal);
+      if (result.ok) spent = true;
+      return result;
+    } catch (error) {
+      if (!(error instanceof NotSent)) spent = true;
+      throw error;
+    }
+  };
+  const giveBack = async () => {
+    if (!spent) await release(env, user, "chats", taken);
+    await release(env, user, "lookups", { ...searches, amount: spent ? searchesLeft : searches.amount });
+  };
   let result: OpenAIResult | null = null;
   try {
     for (let round = 0; round < CHAT_ROUNDS; round++) {
@@ -267,6 +301,7 @@ export async function chat(request: Request, env: Cloudflare.Env, user: string) 
         result = await ask(toolChoice);
       }
       const output = (result.body.output ?? []) as { type: string }[];
+      searchesLeft = Math.max(0, searchesLeft - output.filter((item) => item.type === "web_search_call").length);
       const calls = result.ok && result.body.status === "completed"
         ? output.filter((item): item is ToolCall => item.type === "function_call")
         : [];
@@ -278,6 +313,7 @@ export async function chat(request: Request, env: Cloudflare.Env, user: string) 
           args = JSON.parse(call.arguments);
         } catch {}
         if (call.name === MEMORY_TOOL.name && image && args) {
+          await giveBack();
           const memory = { label: clean(args.label, 120), caption: clean(args.caption, 400), time: new Date().toISOString() };
           return Response.json({ text: `Saved “${memory.label}” to your scrapbook.`, sources: [], memory }, { headers: noStore });
         }
@@ -290,18 +326,19 @@ export async function chat(request: Request, env: Cloudflare.Env, user: string) 
         input.push({ type: "function_call_output", call_id: call.call_id, output: JSON.stringify(output) });
       }
     }
+    await giveBack();
     const { text, sources } = readOutput(result?.body.output as never);
     if (result?.ok && result.body.status === "completed" && text) return Response.json({ text, sources }, { headers: noStore });
     console.error("OpenAI chat request failed", result?.status, result?.body.error?.code);
   } catch (error) {
+    if (!spent) await giveBack();
+    if (error instanceof NotSent && error.refusal) return error.refusal;
     console.error("OpenAI chat request failed", error instanceof Error ? error.name : "UnknownError");
-    await release(env, user, "chats", 1);
     if (error instanceof Error && error.name === "TimeoutError") {
       return Response.json({ error: "Sidekick took too long to reply. Try again." }, { status: 504, headers: noStore });
     }
     return Response.json({ error: "Sidekick could not reply. Try again." }, { status: 502, headers: noStore });
   }
-  await release(env, user, "chats", 1);
   if (result && spendLimitReached(result.status, result.body.error?.code)) return await paused(env);
   return Response.json({ error: "Sidekick could not reply. Try again." }, { status: 502, headers: noStore });
 }

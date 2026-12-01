@@ -182,12 +182,12 @@ export function readOutput(output = []) {
 
 /**
  * Answer a question from the live web: { answer, sources: [{ title, url }] }. A failure throws an error with `status`
- * (502) and `openai` ({ status, code }: what OpenAI answered).
+ * (502) and `openai` ({ status, code }: what OpenAI answered). `send` is the fetch to use (the Site checks its limits in it).
  */
-export async function lookup(query, context, { apiKey, signal, mode = "research", api = OPENAI_API }) {
+export async function lookup(query, context, { apiKey, signal, mode = "research", api = OPENAI_API, send = fetch }) {
   const { instructions, maxToolCalls, timeoutMs } = MODES[mode];
   const today = new Date().toISOString().slice(0, 10);
-  const response = await fetch(api + "/responses", {
+  const response = await send(api + "/responses", {
     method: "POST",
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
