@@ -4,7 +4,7 @@ import { camera, captureFrame, flashShutter } from "../camera.js";
 import { renderVoicePill, selectedOptions } from "../settings.js";
 import { amendTurn, openConversation, recordTurn } from "../store.js";
 import { addFrameThumb, addTranscript, clearAnswerChips, removeLiveRow, renderHistory } from "../ui.js";
-import { finishSpeech, followSpeech, heardWords, inboundAudio, listenSpeech, renderSpeech, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
+import { finishSpeech, followSpeech, heardWords, inboundAudio, listenSpeech, renderSpeech, speechElapsed, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
 import { cue, measureLevel, remoteLevel, render, setStatus, startLevels, stopLevels } from "./stage.js";
 import { runTool } from "./tools.js";
 import {
@@ -540,6 +540,17 @@ async function watchPlaybackEnd(call) {
     const audible = now - lastAudio < 5000;
     if (output.playing !== audible) {
       output.playing = audible;
+      const speech = call.speech;
+      if (speech?.response === output.responseId && speech.startedAt !== null && speech.cutMs === null) {
+        if (!audible) {
+          speech.pausedAt = lastAudio;
+          speech.index = -1;
+        } else if (speech.pausedAt !== null) {
+          speech.startedAt += now - speech.pausedAt;
+          speech.pausedAt = null;
+        }
+        renderSpeech(call);
+      }
       guardPlayback(call, audible);
       step(call);
     } else if (!audible && call.standbyDeadline != null && now >= call.standbyDeadline && quiet(call)) {
@@ -677,6 +688,7 @@ function handleEvent(call, event) {
       guardPlayback(call, true);
       const speech = speechFor(call, event.response_id);
       speech.startedAt = performance.now();
+      speech.pausedAt = null;
       followSpeech(call, speech);
       void listenSpeech(call, speech);
       void watchPlaybackEnd(call);
@@ -694,7 +706,7 @@ function handleEvent(call, event) {
       if (call.speech?.response === event.response_id) {
         if (event.type === EVENT.playbackStopped) finishSpeech(call, true);
         else if (call.speech.startedAt !== null) {
-          call.speech.cutMs = performance.now() - call.speech.startedAt;
+          call.speech.cutMs = speechElapsed(call.speech);
           renderSpeech(call);
           keepHeard(call, event.response_id);
         }
@@ -1114,7 +1126,7 @@ function unlink(call, { lost = false, suspend = false } = {}) {
   // A reply still playing is cut where it is: its record keeps only the words heard, so the replay sends only those.
   const speech = call.output && call.speech?.response === call.output.responseId ? call.speech : null;
   if (speech && speech.startedAt !== null && speech.cutMs === null && globalThis.CSS?.highlights) {
-    speech.cutMs = performance.now() - speech.startedAt;
+    speech.cutMs = speechElapsed(speech);
     renderSpeech(call);
     keepHeard(call, speech.response);
   }

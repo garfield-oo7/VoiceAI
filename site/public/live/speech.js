@@ -40,8 +40,13 @@ function speechEnd(words) {
 export function speechFor(call, response) {
   if (call.speech?.response === response) return call.speech;
   finishSpeech(call);
-  call.speech = { response, id: null, startedAt: null, tokens: 0, cutMs: null, anchor: { ms: SPEECH_LEAD_MS, weight: 0 }, index: -1, key: "" };
+  call.speech = { response, id: null, startedAt: null, pausedAt: null, tokens: 0, cutMs: null, anchor: { ms: SPEECH_LEAD_MS, weight: 0 }, index: -1, key: "" };
   return call.speech;
+}
+
+/** Milliseconds of playback, excluding time the Site spent waiting for a quiet buffer to resume. */
+export function speechElapsed(speech, now = performance.now()) {
+  return speech.startedAt === null ? -Infinity : (speech.pausedAt ?? now) - speech.startedAt;
 }
 
 /**
@@ -66,8 +71,8 @@ export function renderSpeech(call) {
   const node = speech?.id && call.lines.get(speech.id)?.firstChild;
   if (!speechMarks || node?.nodeType !== Node.TEXT_NODE) return;
   const live = speech.cutMs === null;
-  const words = live && (speaker.paused || !audioUnlock.hidden) ? [] : speechWords(node.data);
-  const ms = live ? (speech.startedAt === null ? -Infinity : performance.now() - speech.startedAt) : speech.cutMs;
+  const words = live && (speech.pausedAt !== null || speaker.paused || !audioUnlock.hidden) ? [] : speechWords(node.data);
+  const ms = live ? speechElapsed(speech) : speech.cutMs;
   let reached = words.length ? speechWeight(call, speech, words, ms) : 0;
   // While the audio is being watched, hold on a clause's last word until the voice pauses there, unless the estimate is well past it.
   const clauseEnd = speech.listening && words.find(({ pause, weight }, i) => pause && weight > speech.anchor.weight && i < words.length - 1)?.weight;
@@ -130,7 +135,7 @@ export async function listenSpeech(call, speech) {
       const voiced = (total - energy.total) / (now - energy.at) > SPEECH_SILENCE_ENERGY;
       if (!voiced) silentSince ??= now;
       else if (silentSince !== null) {
-        if (speech.held || silentSince === speech.startedAt || now - silentSince >= SPEECH_PAUSE_MS) resyncSpeech(call, speech, now - speech.startedAt - SPEECH_POLL_MS / 2);
+        if (speech.held || silentSince === speech.startedAt || now - silentSince >= SPEECH_PAUSE_MS) resyncSpeech(call, speech, speechElapsed(speech, now) - SPEECH_POLL_MS / 2);
         silentSince = null;
       }
     }
@@ -162,7 +167,7 @@ export function finishSpeech(call, played = false) {
   call.speech = null;
   speechMarks?.word.clear();
   speechMarks?.unspoken.clear();
-  const ms = performance.now() - speech.startedAt;
+  const ms = speechElapsed(speech);
   const total = speech.node && speechEnd(speechWords(speech.node.data));
   if (!played || speech.startedAt === null || ms < 1_000 || !total) return;
   call.pace.msPerWeight = (ms - SPEECH_LEAD_MS - SPEECH_TAIL_MS) / total;
