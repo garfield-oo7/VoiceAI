@@ -495,7 +495,10 @@ function finishResponse(call, response) {
 }
 
 /** OpenAI may finish generating well before the last samples play. Recover a missing playback stop only after silence. */
-async function watchPlaybackEnd(call, output) {
+async function watchPlaybackEnd(call) {
+  const { output } = call;
+  if (!access.voiceRelay || !output || output.responseId !== call.completedResponse || output.watchingEnd) return;
+  output.watchingEnd = true;
   const peer = call.peer;
   const current = () => currentCall === call && call.peer === peer && call.output === output;
   let lastAudio = performance.now();
@@ -659,6 +662,7 @@ function handleEvent(call, event) {
       speech.startedAt = performance.now();
       followSpeech(call, speech);
       void listenSpeech(call, speech);
+      void watchPlaybackEnd(call);
       break;
     }
     case EVENT.playbackStopped:
@@ -726,10 +730,8 @@ function handleEvent(call, event) {
       break;
     }
     case EVENT.responseDone:
-      if (access.voiceRelay && call.output?.responseId === event.response.id && !call.output.watchingEnd) {
-        call.output.watchingEnd = true;
-        void watchPlaybackEnd(call, call.output);
-      }
+      call.completedResponse = event.response.id;
+      void watchPlaybackEnd(call);
       if (call.speech?.response === event.response.id) {
         call.speech.tokens = event.response.usage?.output_token_details?.audio_tokens ?? 0;
         // A reply cancelled before its audio started is never played, so it never gets a stop to clear its marks.
