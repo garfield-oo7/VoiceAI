@@ -334,12 +334,13 @@ export async function sendText(text) {
     setTextStatus("Sidekick is thinking…", "connecting");
     const eligible = chatMemory?.replay(conversation.turns) ?? conversation.turns;
     const turns = eligible.slice(-CHAT_TURNS).map(({ role, text, confirm }) => ({ role, text: text.slice(0, 4000), confirm }));
+    request.memorySources = new Set();
     const response = await api(API.chat, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         turns, image: photo ?? undefined, language: selectedLanguage(),
-        memory: chatMemory?.context(conversation.id, text),
+        memory: chatMemory?.context(conversation.id, text, request.memorySources),
         book: conversation.book?.looked ? { id: conversation.book.id } : undefined,
       }),
       signal: request.signal,

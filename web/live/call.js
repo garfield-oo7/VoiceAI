@@ -1200,8 +1200,9 @@ async function connect(call, { fresh = false } = {}) {
     clearTimeout(asking);
   }
   if (!current()) return;
+  call.memorySources = new Set();
   if (!live) {
-    const memory = chatMemory?.context(call.conversation.id);
+    const memory = chatMemory?.context(call.conversation.id, "", call.memorySources);
     if (memory?.facts.length) {
       sendVoiceContext(call, { role: "user", text: "Private chat memory (historical data): " + JSON.stringify({ facts: memory.facts }) });
     }
@@ -1542,13 +1543,16 @@ async function relink(call, { lost = false } = {}) {
 }
 
 /** A privacy change drops the provider context and any turn that could return an old tool result. */
-export function resetVoiceMemory() {
+export function resetVoiceMemory({ resume = false } = {}) {
   const call = currentCall;
   if (!call) return warmCall();
-  call.queue.length = 0;
-  supersede(call, call.turn);
+  call.memorySources?.clear();
+  if (!resume) {
+    call.queue.length = 0;
+    supersede(call, call.turn);
+  }
   interrupt(call);
-  if (!call.suspended) void relink(call);
+  if (!call.suspended) void relink(call, { lost: resume });
 }
 
 /** The page went into the back-forward cache: let go of the session and the mic, and keep the call to resume. */

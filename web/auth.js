@@ -56,6 +56,13 @@ async function whoAmI() {
   return ["owner", "guest", "visitor"].includes(body.kind) ? body.kind : null;
 }
 
+function ownerSessionEnded() {
+  if (typeof BroadcastChannel !== "function") return;
+  const channel = new BroadcastChannel("sidekick.owner-session");
+  channel.postMessage("ended");
+  channel.close();
+}
+
 /** Start (or, after a wipe, start again) a guest session on `key`. Resolves the server's error, or null. */
 async function openGuest(key) {
   const response = await fetch(GUEST, {
@@ -63,7 +70,10 @@ async function openGuest(key) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ key }),
   });
-  if (response.ok) return null;
+  if (response.ok) {
+    ownerSessionEnded();
+    return null;
+  }
   const body = await response.json().catch(() => ({}));
   return { code: body.code, error: body.error || "Couldn't start a guest session. Try again." };
 }
@@ -134,6 +144,7 @@ export async function signOut() {
   // Signing out of ChatGPT is a top-level navigation to the Site's own route.
   if (access.signOut) return location.assign(access.signOut);
   await fetch(SIGN_OUT, { method: "POST" }).catch(() => {});
+  if (signedInAs === "owner") ownerSessionEnded();
   keepKey("");
   location.replace(HOME.pathname);
 }

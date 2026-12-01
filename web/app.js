@@ -40,17 +40,27 @@ if (signedInAs === "owner" && !demo) {
   let revision;
   let renderMemoryPanel;
   await connectChatMemory({ changed() {
-    if (chatMemory?.revision !== revision) {
-      revision = chatMemory?.revision;
-      chatMemory?.abort();
+    const revised = chatMemory?.revision !== revision;
+    revision = chatMemory?.revision;
+    if (revised) chatMemory?.abort();
+    if (revised || chatMemory?.lostSource(textRequest?.memorySources)) {
       cancelText();
       setTextStatus();
       updateSendButton();
-      resetVoiceMemory();
     }
+    if (revised || chatMemory?.lostSource(currentCall?.memorySources)) resetVoiceMemory({ resume: !revised });
     renderMemoryPanel?.();
   } });
   if (chatMemory) {
+    if (typeof BroadcastChannel === "function") {
+      const authChanges = new BroadcastChannel("sidekick.owner-session");
+      authChanges.onmessage = () => {
+        chatMemory?.abort();
+        cancelText();
+        stopCall();
+        location.reload();
+      };
+    }
     revision = chatMemory.revision;
     const { setupMemoryPanel } = await import("./chat-memory-panel.js");
     renderMemoryPanel = setupMemoryPanel();

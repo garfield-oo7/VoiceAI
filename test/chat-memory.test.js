@@ -90,3 +90,42 @@ test("the server bounds private context and supplies it as data", () => {
   assert.ok(message.content.length < 4000);
   assert.equal(memoryMessage(null), null);
 });
+
+test("a deleted or evicted source cannot contribute facts even when a stale tab puts the transcript back", async () => {
+  const { memory, chats } = await fixture();
+  await memory.checkpoint();
+  const sources = new Set();
+  memory.context("new", "", sources);
+  const [chat] = chats.splice(0);
+  assert.ok(memory.lostSource(sources));
+  await memory.change("exclude", chat.id);
+  chats.push(chat);
+  await memory.checkpoint();
+  assert.ok(memory.lostSource(sources));
+  assert.deepEqual(memory.context("new", "daughter"), { facts: [], excerpts: [] });
+});
+
+test("the owner extraction handler uses only Luna, submits bounded user text and preserves verbatim quotes", async t => {
+  const { extractChatFacts } = await import("../server/chat-memory.js");
+  const turns = [{ id: "a", text: "I call her  Mia.", attachment: "ignored" }];
+  const facts = [{ ...proposal(turns[0]), quote: turns[0].text }];
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    requests.push(JSON.parse(init.body));
+    return Response.json({ status: "completed", output: [{ type: "message", content: [
+      { type: "output_text", text: JSON.stringify({ facts }) },
+    ] }] });
+  });
+  const req = { body: { turns, facts: [] }, principal: { env: { OPENAI_API_KEY: "unused-test-value" } } };
+  const res = { set() {}, once() {}, status(code) { this.code = code; return this; }, json(body) { this.body = body; } };
+  await extractChatFacts(req, res);
+  assert.deepEqual(res.body, { facts });
+  assert.equal(requests[0].model, "gpt-6-luna");
+  assert.equal(requests[0].store, false);
+  assert.deepEqual(requests[0].tools, []);
+  assert.deepEqual(JSON.parse(requests[0].input).turns, [{ id: "a", text: turns[0].text }]);
+  turns[0].text = "a".repeat(1601);
+  await extractChatFacts(req, res);
+  assert.equal(res.code, 400);
+  assert.equal(requests.length, 1);
+});
