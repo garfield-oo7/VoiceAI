@@ -790,6 +790,8 @@ export async function startCall() {
     link: "connecting",
     mic: { ptt: options.pushToTalk, held: false, heldAt: 0, userMuted: false, echoGuard: false, guardedItems: new Set() },
     micStream: null,
+    /** The newest mic request: only its stream is kept (callMic). */
+    micRequest: null,
     peer: null,
     channel: null,
     sender: null,
@@ -917,16 +919,20 @@ function receive(call, data) {
 
 /**
  * The call's mic: the one it has while its track is live, else a new one (after the track ended, or a suspend).
- * A track that ends mid-call (unplugged, taken by the system) reconnects with a new one.
+ * A track that ends mid-call (unplugged, taken by the system) reconnects with a new one. Only the newest request
+ * becomes `call.micStream`, the stream applyMic gates and stopCall stops: one that arrives after a newer request
+ * (a retry asked again while the browser still answered the first) is let go.
  */
 function callMic(call, attempt) {
   const live = call.micStream?.getAudioTracks().some(({ readyState }) => readyState === "live");
   if (live) return Promise.resolve(call.micStream);
   stopTracks(call.micStream);
   call.micStream = null;
+  const request = {};
+  call.micRequest = request;
   return openMic().then((stream) => {
     // A mic that arrives for a connection already given up (the call ended, or the page was suspended) is let go.
-    if (currentCall !== call || call.attempt !== attempt) {
+    if (currentCall !== call || call.attempt !== attempt || call.micRequest !== request) {
       stopTracks(stream);
       throw new DOMException("The call ended", "AbortError");
     }
