@@ -206,10 +206,9 @@ export async function getWeather(request: Request) {
 }
 
 /**
- * The voice call's web lookup: { answer, sources }. The lookup is given back only when OpenAI never got the request
- * or refused it; one it answered, or was still working on when cut off, counts.
+ * The voice call's web lookup: { answer, sources }. It has no daily allowance; the OpenAI project's spend cap bounds it.
  */
-export async function lookupRoute(request: Request, env: Cloudflare.Env, user: string) {
+export async function lookupRoute(request: Request, env: Cloudflare.Env) {
   const key = apiKey(env);
   if (!key) return Response.json({ error: "OPENAI_API_KEY not set" }, { status: 503, headers: noStore });
   const read = await readJson(request, LOOKUP_BODY_LIMIT);
@@ -221,8 +220,6 @@ export async function lookupRoute(request: Request, env: Cloudflare.Env, user: s
   if (context !== undefined && (typeof context !== "string" || context.length > LOOKUP_CONTEXT_LENGTH)) {
     return Response.json({ error: `The context must be text of at most ${LOOKUP_CONTEXT_LENGTH} characters.` }, { status: 400 });
   }
-  const taken = await reserve(env, user, "lookups", 1);
-  if (taken instanceof Response) return taken;
   try {
     const answer = await lookup(query.trim(), (context as string | undefined)?.trim() || "", {
       apiKey: key, signal: request.signal, mode: "voice", api: openai(env), send: paidFetch(env),
@@ -230,8 +227,6 @@ export async function lookupRoute(request: Request, env: Cloudflare.Env, user: s
     return Response.json(answer, { headers: noStore });
   } catch (error) {
     const failure = error as { name?: string; openai?: { status: number; code?: string } };
-    const refused = failure.openai && (failure.openai.status < 200 || failure.openai.status > 299);
-    if (error instanceof NotSent || refused) await release(env, user, "lookups", taken);
     if (error instanceof NotSent && error.refusal) return error.refusal;
     console.error("Lookup failed", failure.name, failure.openai?.status, failure.openai?.code);
     if (failure.openai && spendLimitReached(failure.openai.status, failure.openai.code)) return await paused(env);
@@ -248,9 +243,8 @@ type ToolCall = { type: "function_call"; name: string; arguments: string; call_i
 
 /**
  * Typed chat with web search and the weather; a camera image can be saved to the visitor's scrapbook. Each round may
- * search the web once, and every search a chat could make is taken from the lookup allowance before it starts (none
- * left: the chat runs without search). The chat is given back only when OpenAI never got its first request or
- * refused it; unused searches are given back once every round has answered.
+ * search the web once. Web lookups have no daily allowance: the OpenAI project's spend cap bounds them. The chat is
+ * given back only when OpenAI never got its first request or refused it.
  */
 export async function chat(request: Request, env: Cloudflare.Env, user: string) {
   const key = apiKey(env);
@@ -262,9 +256,7 @@ export async function chat(request: Request, env: Cloudflare.Env, user: string) 
   const { turns, image, language } = parsed;
   const taken = await reserve(env, user, "chats", 1);
   if (taken instanceof Response) return taken;
-  const reserved = await reserve(env, user, "lookups", CHAT_SEARCHES, { partial: true });
-  const searches = reserved instanceof Response ? { amount: 0, day: taken.day } : reserved;
-  let searchesLeft = searches.amount;
+  let searchesLeft = CHAT_SEARCHES;
 
   const instructions = INSTRUCTIONS + realtimeOptions({ language }).languageInstruction + CHAT_INSTRUCTIONS;
   const input: unknown[] = chatMessages(turns, image);
@@ -289,7 +281,6 @@ export async function chat(request: Request, env: Cloudflare.Env, user: string) 
   };
   const giveBack = async () => {
     if (!spent) await release(env, user, "chats", taken);
-    await release(env, user, "lookups", { ...searches, amount: spent ? searchesLeft : searches.amount });
   };
   let result: OpenAIResult | null = null;
   try {

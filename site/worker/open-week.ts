@@ -6,13 +6,13 @@
 
 export const LIMITS = {
   /** Each ChatGPT user, per Singapore day. */
-  perPerson: { voiceSeconds: 20 * 60, chats: 40, lookups: 40, sessions: 10 },
+  perPerson: { voiceSeconds: 20 * 60, chats: 40, sessions: 10 },
   /**
    * Everyone together, per Singapore day. Voice time is paid ahead in slices, and the worker hangs up a call whose
    * paid time ran out at the next request it serves. With no request at all to notice, OpenAI still ends every call
    * at 60 minutes, so the worst case for voice is `sessions` calls of 60 minutes: 30 hours a day.
    */
-  everyone: { voiceSeconds: 120 * 60, chats: 1500, lookups: 1500, sessions: 30 },
+  everyone: { voiceSeconds: 120 * 60, chats: 1500, sessions: 30 },
   /** Voice time is paid this much at a time: when a call starts, and then each time its page reports in. */
   sliceSeconds: 30,
   /** After OpenAI answers that the project's spend limit is reached, the Site waits this long before asking it again. */
@@ -36,7 +36,6 @@ export const NOTICE = {
   voiceSeconds: "You've used today's voice time. Typed chat still works, and voice is back tomorrow.",
   sessions: "You've started a lot of voice calls today. Voice is back tomorrow.",
   chats: "You've reached today's limit for typed chat. It's back tomorrow.",
-  lookups: "You've reached today's limit for web lookups. They're back tomorrow.",
 };
 
 /** A refusal the page shows as is and never retries. */
