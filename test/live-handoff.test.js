@@ -216,11 +216,10 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   call.suspendCall();
   assert.equal(suspended.channel.sent.at(-1).type, "session.close");
   assert.equal(suspended.mic.readyState, "ended");
-  assert.equal(suspended.channel.readyState, "open");
+  assert.equal(suspended.channel.readyState, "closed");
+  assert.equal(suspended.connectionState, "closed");
   call.resumeCall();
   await until(() => active.link === "live");
-  suspended.event({ type: "session.closed", reason: "close_requested" });
-  await until(() => suspended.connectionState === "closed");
   assert.equal(active.peer, peers.at(-1));
   assert.equal(active.peer.connectionState, "connected");
   call.stopCall();
