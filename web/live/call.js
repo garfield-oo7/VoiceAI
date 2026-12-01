@@ -8,7 +8,7 @@ import { finishSpeech, followSpeech, heardWords, listenSpeech, renderSpeech, spe
 import { cue, measureLevel, render, setStatus, startLevels, stopLevels } from "./stage.js";
 import { runTool } from "./tools.js";
 import {
-  audioUnlock, currentCall, EVENT, hasSettings, ITEM, openMic, openPeer, plainError, playSpeaker, refreshSoundOutputs, refuseVoice,
+  audioUnlock, currentCall, EVENT, hasSettings, ITEM, openMic, openPeer, plain, plainError, playSpeaker, refreshSoundOutputs, refuseVoice,
   send, sendConversationItem, setCurrentCall, speaker, voiceRefused, warmSession,
 } from "./transport.js";
 
@@ -855,6 +855,8 @@ async function connect(call, { fresh = false } = {}) {
     }
   }, MIC_PROMPT_MS);
   const mic = callMic(call, attempt);
+  // The peer reported lost before the call went live (it dropped while the mic prompt was up): this attempt failed.
+  let lostEarly = false;
   const opened = openPeer(call, {
     options: call.options,
     signal: attempt.signal,
@@ -865,7 +867,11 @@ async function connect(call, { fresh = false } = {}) {
       playSpeaker(call);
       measureLevel("remote", speaker.srcObject);
     },
-    onLost: () => linkLost(call),
+    onLost: () => {
+      if (call.link === "live") return linkLost(call);
+      lostEarly = true;
+      return true;
+    },
     onPaid: (grant) => meter(call, attempt, grant),
   });
   const { peer, sender } = call;
@@ -888,9 +894,10 @@ async function connect(call, { fresh = false } = {}) {
   for (const turn of call.conversation.turns.slice(-CHAT_TURNS)) sendVoiceContext(call, turn);
   await sendInterview(call);
   if (!current()) return;
-  // Lost while the mic or the interview was still coming: this attempt failed (a reconnect tries again).
-  if (call.channel.readyState !== "open" || peer.connectionState === "failed" || peer.connectionState === "closed") {
-    throw new Error("The voice connection closed while connecting");
+  // Lost while the mic or the interview was still coming: this attempt failed (a reconnect tries again; a first
+  // connect shows Retry).
+  if (lostEarly || call.channel.readyState !== "open" || peer.connectionState === "failed" || peer.connectionState === "closed") {
+    throw plain("The voice connection dropped while connecting. Tap Retry.");
   }
   call.link = "live";
   reconcileSettings(call);
