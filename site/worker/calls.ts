@@ -13,7 +13,7 @@ export const CALLS = {
 };
 
 /** A row of the calls table. `paidUntil` (the paid_until column) is when the call is hung up unless its page reports in. */
-export type Call = { id: string; user: string; day: string; paidUntil: number; state: "live" | "ended" };
+export type Call = { id: string; user: string; day: string; paidUntil: number; state: "live" | "ending" | "ended" };
 type Verdict = "ended" | "hang up" | "renew";
 
 const LEASE_MS = CALLS.leaseSeconds * 1000;
@@ -51,28 +51,36 @@ async function hangUpAtOpenAI(env: Cloudflare.Env, id: string) {
 }
 
 /**
- * End a call: whoever marks it ended hangs it up, so two sweeps never both do. A hangup that fails (network, 429,
- * 5xx) puts the call back to live, and the next sweep tries again.
+ * Persist the end request before contacting OpenAI. An ending row uses paid_until as its next retry time.
+ * Give this attempt time to finish before a sweep takes over, including if the worker dies during the request.
  */
-async function endCall(env: Cloudflare.Env, id: string, expiredBy?: number) {
+async function endCall(env: Cloudflare.Env, id: string, now: number, expiredBy?: number) {
   const db = database(env);
+  const retryAt = now + 20_000;
+  const live = expiredBy === undefined ? "state = 'live'" : "(state = 'live' AND paid_until <= ?)";
   const claimed = await db.prepare(
-    "UPDATE calls SET state = 'ended' WHERE id = ? AND state = 'live'" + (expiredBy === undefined ? "" : " AND paid_until <= ?"),
-  ).bind(id, ...(expiredBy === undefined ? [] : [expiredBy])).run();
-  if (!claimed.meta.changes) return;
-  if (!(await hangUpAtOpenAI(env, id))) {
-    await db.prepare("UPDATE calls SET state = 'live' WHERE id = ? AND state = 'ended'").bind(id).run();
+    `UPDATE calls SET state = 'ending', paid_until = ? WHERE id = ? AND (${live} OR (state = 'ending' AND paid_until <= ?))`,
+  ).bind(retryAt, id, ...(expiredBy === undefined ? [] : [expiredBy]), now).run();
+  if (!claimed.meta.changes) return (await readCall(db, id))?.state === "ended";
+
+  if (await hangUpAtOpenAI(env, id)) {
+    await db.prepare("UPDATE calls SET state = 'ended' WHERE id = ? AND state = 'ending'").bind(id).run();
+    return true;
   }
+  await db.prepare("UPDATE calls SET paid_until = 0 WHERE id = ? AND state = 'ending' AND paid_until = ?")
+    .bind(id, retryAt).run();
+  return false;
 }
 
-/** Hang up every call verdict() says to: run on every request the worker serves (Sites has no Cron Trigger). */
+/** Retry pending hangups and end expired calls whenever the worker serves a request. */
 export async function sweep(env: Cloudflare.Env, now = Date.now()) {
   if (!env.DB || !apiKey(env)) return;
   const week = await weekState(env, now);
+  const live = week === "open" ? "(state = 'live' AND paid_until <= ?)" : "state = 'live'";
   const { results } = await database(env).prepare(
-    `SELECT ${COLUMNS} FROM calls WHERE state = 'live'` + (week === "open" ? " AND paid_until <= ?" : ""),
-  ).bind(...(week === "open" ? [now] : [])).all<Call>();
-  await Promise.all(results.filter((call) => verdict(call, now, week) === "hang up").map((call) => endCall(env, call.id, week === "open" ? now : undefined)));
+    `SELECT id FROM calls WHERE ${live} OR (state = 'ending' AND paid_until <= ?)`,
+  ).bind(...(week === "open" ? [now, now] : [now])).all<{ id: string }>();
+  await Promise.all(results.map(({ id }) => endCall(env, id, now, week === "open" ? now : undefined)));
 }
 
 export type Created = { ok: true; id: string; sdp: string } | { ok: false; status: number; body: { error?: { code?: string } } };
@@ -122,7 +130,7 @@ export async function reportIn(env: Cloudflare.Env, user: string, id: unknown) {
   const next = verdict(call, now, week);
   if (next === "ended") return callOver();
   if (next === "hang up") {
-    await endCall(env, call.id, week === "open" ? now : undefined);
+    await endCall(env, call.id, now, week === "open" ? now : undefined);
     return callOver();
   }
   const paidUntil = Math.max(call.paidUntil, now + LEASE_MS);
@@ -134,6 +142,8 @@ export async function reportIn(env: Cloudflare.Env, user: string, id: unknown) {
 /** The page ended its call (End, a minute of quiet, the tab closing): hang it up now if it is this user's and live. */
 export async function hangUp(env: Cloudflare.Env, user: string, id: unknown) {
   const call = typeof id === "string" ? await readCall(database(env), id) : null;
-  if (call?.user === user && call.state === "live") await endCall(env, call.id);
+  if (call?.user === user && call.state !== "ended" && !(await endCall(env, call.id, Date.now()))) {
+    return new Response(null, { status: 202, headers: noStore });
+  }
   return new Response(null, { status: 204, headers: noStore });
 }
