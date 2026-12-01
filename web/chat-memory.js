@@ -122,9 +122,18 @@ export async function openChatMemory({ storage, locks, history, extract, changed
     get cutoff() { return read()?.cutoff || 0; },
     get revision() { return read()?.revision; },
     facts() { const state = read(); return state ? retainedFacts(state, history()) : []; },
-    replay(turns) {
+    replay(turns, chatId) {
       const state = read();
-      const cutoff = Math.max(state?.cutoff || 0, state?.replayCutoff || 0);
+      const exclusions = state?.sourceExclusions ?? {};
+      let cutoff = Math.max(state?.cutoff || 0, state?.replayCutoff || 0, exclusions[chatId]?.at || 0);
+      for (const turn of turns) {
+        if (turn.role !== "assistant") continue;
+        // Older answers have no provenance. They could quote a source only after it had an eligible turn.
+        const matches = turn.memorySources
+          ? turn.memorySources.map(id => exclusions[id]).filter(Boolean)
+          : Object.values(exclusions).filter(source => source.firstEvidenceAt <= turn.at && turn.at <= source.at);
+        for (const source of matches) cutoff = Math.max(cutoff, source.at, turn.at);
+      }
       return cutoff ? turns.filter(turn => turn.at > cutoff) : turns;
     },
     sourceChats() {
@@ -158,7 +167,11 @@ export async function openChatMemory({ storage, locks, history, extract, changed
           state.excluded.push(id);
           state.facts = state.facts.filter(fact => fact.chatId !== id);
           if (action === "evict") return;
-          state.replayCutoff = Math.max(state.replayCutoff, now());
+          const source = history().find(chat => chat.id === id);
+          const eligible = source?.turns.filter(turn => turn.role === "user" && turn.memoryId);
+          state.sourceExclusions ??= {};
+          state.sourceExclusions[id] = { at: now(), firstEvidenceAt: eligible?.length
+            ? eligible.reduce((first, turn) => Math.min(first, turn.at), Infinity) : undefined };
         } else {
           const fact = state.facts.find(entry => entry.id === id);
           if (action === "clear") state.facts = [];

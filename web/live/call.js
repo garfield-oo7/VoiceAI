@@ -796,7 +796,9 @@ function handleEvent(call, event) {
       addTranscript("assistant", event.transcript, { lines: call.lines, id: event.item_id, sources });
       // The final text is a new node: place the marks (and a cut made earlier) on it before reading what was heard.
       renderSpeech(call);
-      const record = recordTurn(call.conversation, "assistant", keptText(call, event.response_id, event.transcript), { sources });
+      const record = recordTurn(call.conversation, "assistant", keptText(call, event.response_id, event.transcript), {
+        sources, memorySources: call.memorySources,
+      });
       call.reply = { responseId: event.response_id, record };
       call.interview.spoken += 1;
       if (BOOK_SUMMARY.test(event.transcript)) call.interview.summarized = true;
@@ -1144,6 +1146,7 @@ async function connect(call, { fresh = false } = {}) {
     }
     if (!current()) return;
   }
+  call.memorySources = new Set();
   const live = call.options.model === LIVE_MODEL && !access.voiceRelay ? setupLive(call) : null;
   call.live = live;
   call.handoffMuted = Boolean(live || call.switching);
@@ -1151,7 +1154,6 @@ async function connect(call, { fresh = false } = {}) {
   // The peer was reported lost before the call went live (it dropped while the mic prompt was up). Not latched in
   // transport.js: a peer that comes back is used, and a later drop is still reported.
   let lostEarly = false;
-  call.memorySources = new Set();
   const opened = openPeer(call, {
     options: access.voiceRelay && access.idleEndSeconds ? { ...call.options, callVersion: SITE_CALL_VERSION } : call.options,
     signal: attempt.signal,
@@ -1242,7 +1244,7 @@ function adoptSession(call, session) {
 
 function replayTurns(call) {
   const pending = new Set(call.pendingText.map(({ record }) => record));
-  const replay = chatMemory?.replay(call.conversation.turns) ?? call.conversation.turns;
+  const replay = chatMemory?.replay(call.conversation.turns, call.conversation.id) ?? call.conversation.turns;
   return replay.filter(turn => !pending.has(turn)).slice(-CHAT_TURNS);
 }
 
@@ -1261,6 +1263,7 @@ async function closeLive(live) {
 }
 
 function setupLive(call) {
+  const { memorySources } = call;
   const book = call.conversation.book;
   call.liveBook = book?.looked ? book.id : null;
   // A fresh server-validated book must have its own played summary and confirmation.
@@ -1300,9 +1303,12 @@ function setupLive(call) {
       const later = !group.record && [...live.groups.user, ...live.groups.assistant]
         .filter(other => other.record && other.start > group.start).sort((a, b) => a.start - b.start)[0];
       if (!group.record) {
-        group.record = recordTurn(call.conversation, role, text, { sources: group.sources, before: later?.record, provisional: role === "user" });
+        group.record = recordTurn(call.conversation, role, text, {
+          sources: group.sources, before: later?.record, provisional: role === "user", memorySources,
+        });
       } else {
         if (group.sources) group.record.sources = group.sources;
+        if (role === "assistant" && chatMemory) group.record.memorySources = [...memorySources];
         amendTurn(call.conversation, group.record, text);
       }
       if (currentCall === call) {
@@ -1548,7 +1554,7 @@ async function relink(call, { lost = false } = {}) {
 export function resetVoiceMemory({ resume = false } = {}) {
   const call = currentCall;
   if (!call) return warmCall();
-  call.memorySources?.clear();
+  call.memorySources = new Set();
   if (!resume) {
     call.queue.length = 0;
     supersede(call, call.turn);

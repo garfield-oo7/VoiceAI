@@ -100,7 +100,6 @@ function deletePhotos() {
 
 export let chatMemory = null;
 let memoryTimer;
-let onMemoryChanged;
 
 export function earlierMemoryTurns() {
   if (!chatMemory?.enabled) return [];
@@ -119,7 +118,6 @@ export async function connectChatMemory({ changed }) {
   if (kind !== "owner" || !device || !saved || !navigator.locks) return;
   const { openChatMemory, MEMORY_KEY } = await import("./chat-memory.js");
   try {
-    onMemoryChanged = changed;
     chatMemory = await openChatMemory({
       storage: saved, locks: navigator.locks, history: loadHistory, changed,
       async extract(turns, facts, signal) {
@@ -395,11 +393,10 @@ export async function forgetDevice() {
   await deletePhotos();
 }
 
-export function removeSession(session) {
+export async function removeSession(session) {
+  if (chatMemory) await chatMemory.change("exclude", session.id);
   sessions = sessions.filter((item) => item !== session);
   saveHistory();
-  void chatMemory?.change("exclude", session.id);
-  onMemoryChanged?.();
 }
 
 function newSession() {
@@ -423,10 +420,11 @@ export function amendTurn(session, turn, text, { finalized = false } = {}) {
   if (finalized) checkpointTurn(turn);
 }
 
-export function recordTurn(session, role, text, { sources, attachments: shared, book, confirm, before, provisional, generated } = {}) {
+export function recordTurn(session, role, text, { sources, attachments: shared, book, confirm, before, provisional, generated, memorySources } = {}) {
   if (!session || !text?.trim()) return;
   const turn = {
     role, text: text.trim(), at: Date.now(),
+    ...(chatMemory && role === "assistant" ? { memorySources: [...(memorySources ?? [])] } : {}),
     ...(chatMemory && role === "user" ? { memoryId: chatMemory.enabled && !generated ? newId() : null } : {}),
     ...(chatMemory && provisional ? { provisional: true } : {}),
     ...(sources?.length ? { sources } : {}),

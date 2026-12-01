@@ -332,7 +332,7 @@ export async function sendText(text) {
     }
 
     setTextStatus("Sidekick is thinking…", "connecting");
-    const eligible = chatMemory?.replay(conversation.turns) ?? conversation.turns;
+    const eligible = chatMemory?.replay(conversation.turns, conversation.id) ?? conversation.turns;
     const turns = eligible.slice(-CHAT_TURNS).map(({ role, text, confirm }) => ({ role, text: text.slice(0, 4000), confirm }));
     request.memorySources = new Set();
     const response = await api(API.chat, {
@@ -351,7 +351,7 @@ export async function sendText(text) {
     if (result.memory && photo) void addMemory({ ...result.memory, image: photo }, source);
     if (result.book && conversation.book?.id === result.book.id) conversation.book = null;
     addTranscript("assistant", result.text, result);
-    const reply = recordTurn(conversation, "assistant", result.text, result);
+    const reply = recordTurn(conversation, "assistant", result.text, { ...result, memorySources: request.memorySources });
     if (currentCall?.link === "live") sendVoiceContext(currentCall, reply);
     setTextStatus();
   } catch (error) {

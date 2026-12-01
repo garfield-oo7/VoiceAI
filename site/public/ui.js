@@ -382,12 +382,12 @@ export function showChat() {
   else if (location.hash === "#library" || location.hash.startsWith("#chat/")) location.hash = "chat";
 }
 
-function deleteSession(session) {
+async function deleteSession(session) {
   if (session === activeConversation) hooks.resetConversation();
   if (selectedSession() === session) {
     history.replaceState(null, "", "#chat");
   }
-  removeSession(session);
+  await removeSession(session);
   if (!pastChat.hidden && !selectedSession()) syncHistoryView();
 }
 
