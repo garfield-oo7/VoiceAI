@@ -63,9 +63,7 @@ export function attachScreenshot(call, file) {
   image.src = url;
   const screenshot = {};
   call.screenshot = screenshot;
-  if (call.asked.liveBeta) applySettings();
   call.screenshotMessage = "Opening screenshot…";
-  render(call);
   screenshot.ready = image.decode().then(() => {
     if (call.screenshot === screenshot) call.screenshotMessage = "Screenshot ready for your next question.";
     return image;
@@ -77,9 +75,11 @@ export function attachScreenshot(call, file) {
     return null;
   }).finally(() => {
     URL.revokeObjectURL(url);
-    if (currentCall === call && call.asked.liveBeta) applySettings();
+    if (currentCall === call && (call.asked.liveBeta || wantedOptions(call).liveBeta)) applySettings();
     if (currentCall === call) render(call);
   });
+  if (call.asked.liveBeta || wantedOptions(call).liveBeta) applySettings();
+  render(call);
 }
 
 export function hasVisualSource(call = currentCall) {
@@ -129,7 +129,7 @@ function sendFrame(call, turn) {
       if (sent && frame.screenshot) {
         call.screenshot = null;
         call.screenshotMessage = "";
-        if (call.asked.liveBeta) reconcileSettings(call);
+        if (call.asked.liveBeta || wantedOptions(call).liveBeta) reconcileSettings(call);
       }
     } else {
       call.screenItem.clear();
@@ -1136,7 +1136,7 @@ async function connect(call, { fresh = false } = {}) {
     }
   }, MIC_PROMPT_MS);
   const mic = callMic(call, attempt);
-  if (access.voiceRelay) {
+  if (access.voiceRelay || call.options.model === LIVE_MODEL) {
     try {
       await mic;
     } finally {
@@ -1285,6 +1285,7 @@ function setupLive(call) {
     sources: sources => { live.sources = sources; },
     caption(group) {
       const { role, published: text, id } = group;
+      if (role === "user" && !group.record) call.notice = null;
       if (role === "assistant" && live.sources) {
         group.sources = live.sources;
         live.sources = null;
@@ -1465,12 +1466,10 @@ function unlink(call, { lost = false, suspend = false } = {}) {
   });
   if (closeOnSuspend) {
     speaker.srcObject = null;
-    channel.onmessage = ({ data }) => receiveLive(call, live, data);
-    void closeLive(live).finally(() => { channel.close(); peer.close(); });
-  } else {
-    channel?.close();
-    peer?.close();
+    live.requestClose();
   }
+  channel?.close();
+  peer?.close();
   clearTimeout(call.micResumeTimer);
   finishSpeech(call);
   if (suspend) {
@@ -1487,7 +1486,7 @@ function unlink(call, { lost = false, suspend = false } = {}) {
 function takeOptions(call) {
   call.asked = wantedOptions(call);
   call.options = { ...call.asked };
-  if (!call.switching && !call.mic.ptt && call.options.pushToTalk) call.mic.userMuted = false;
+  if (!call.mic.ptt && call.options.pushToTalk) call.mic.userMuted = false;
   call.mic.ptt = call.options.pushToTalk;
   call.pace = { msPerWeight: 48 / call.options.speed, msPerToken: SPEECH_MS_PER_TOKEN / call.options.speed };
   applyMic(call);
@@ -1561,6 +1560,7 @@ export function resumeCall() {
 export function sendTyped(call, record, row) {
   if (call.live || ((call.asked.liveBeta || call.switching || wantedOptions(call).liveBeta) &&
       (call.relinkWanted || call.link !== "live"))) {
+    call.notice = null;
     call.pendingText.push({ record, row });
     if (call.live?.phase === "active" && call.link === "live") {
       if (call.live.speaking) interrupt(call);

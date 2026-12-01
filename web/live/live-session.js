@@ -41,6 +41,7 @@ export class LiveSession {
     } else if (e.type === "session.input_transcript.delta" || e.type === "session.output_transcript.delta") {
       const role = e.type.includes(".input_") ? "user" : "assistant";
       if (typeof e.delta !== "string" || !e.delta || (role === "assistant" && this.silenced)) return;
+      if (role === "user" && this.silenced && e.start_ms > this.stopAt - this.startedAt) this.silenced = false;
       if (role === "user" && this.jobs.busy && Number.isFinite(e.start_ms) && e.start_ms > this.delegatedAt) {
         this.jobs.cancel();
         this.delegatedAt = Infinity;
@@ -155,14 +156,19 @@ export class LiveSession {
       content: "Stop your current reply now and listen for the next request." });
   }
 
+  requestClose() {
+    if (this.phase !== "active") return;
+    this.phase = "closing";
+    this.hooks.send({ type: "session.close", event_id: crypto.randomUUID() });
+  }
+
   close(timeout = 2000) {
     if (this.closing) return this.closing;
     if (this.phase !== "active") return Promise.resolve(null);
-    this.phase = "closing";
     let timer;
     this.closing = Promise.race([this.closed, new Promise(resolve => { timer = setTimeout(resolve, timeout, null); })])
       .finally(() => clearTimeout(timer));
-    this.hooks.send({ type: "session.close", event_id: crypto.randomUUID() });
+    this.requestClose();
     return this.closing;
   }
 }
