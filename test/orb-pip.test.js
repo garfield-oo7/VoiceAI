@@ -12,6 +12,9 @@ test("Pin requires Document PiP on a supported desktop", () => {
   for (const ua of ["Version/26 Safari/605.1", "Firefox/150.0", chromium + " OPR/102", chromium + " Mobile"]) {
     assert.equal(supported(ua), false);
   }
+  for (const brand of ["Google Chrome", "Microsoft Edge", "Opera"]) {
+    assert.equal(supported(chromium, { userAgentData: { brands: [{ brand }] } }), brand !== "Opera");
+  }
   assert.equal(supported(chromium, { maxTouchPoints: 5 }), false);
   assert.equal(supported(chromium, { userAgentData: { mobile: true } }), false);
   assert.equal(supported(chromium, {}, null), false);

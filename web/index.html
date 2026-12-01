@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#171918">
   <title>Sidekick · sees what you see</title>
   <script src="theme.js"></script>
+  <link rel="stylesheet" href="live/orb.css">
   <link rel="stylesheet" href="style.css">
   <script type="module" src="app.js"></script>
 </head>
@@ -131,6 +132,7 @@
               <p class="status" id="text-status" data-state="idle" role="status"></p>
             </div>
             <div class="call-sharing" id="call-sharing" hidden>
+              <button id="pin-sidekick" type="button" hidden>Pin Sidekick</button>
               <button id="share-screen" type="button" hidden>Share screen</button>
               <label class="screenshot-picker">Share a screenshot<input class="visually-hidden" id="screenshot-input" type="file" accept="image/*"></label>
               <span id="screenshot-status" role="status"></span>

@@ -1,3 +1,4 @@
+import { canPinSidekick, createOrbPip, mountOrbView } from "./orb-pip.js";
 import { ariaKey, bindVoiceKeys, keyLabel } from "./shortcuts.js";
 import { cuesEnabled, voiceShortcuts } from "../settings.js";
 import { renderCallView } from "../ui.js";
@@ -12,9 +13,43 @@ const retryButton = document.querySelector("#retry-call");
 
 /** Call actions app.js registers at boot, so the controls never import the call. */
 const hooks = {};
-export function connectStage({ startCall, stopCall, beginTalking, endTalking, stopSidekick, setMuted }) {
-  Object.assign(hooks, { startCall, stopCall, beginTalking, endTalking, stopSidekick, setMuted });
+export function connectStage(actions) {
+  Object.assign(hooks, actions);
   attachVoiceKeys(window);
+}
+
+const pinButton = document.querySelector("#pin-sidekick");
+const canPin = canPinSidekick(window);
+let talkWindow = null;
+const pinned = createOrbPip(window.documentPictureInPicture, (win, signal) => {
+  const view = mountOrbView(win, signal, {
+    attachVoiceKeys, attachOrb, attachComposer: hooks.attachPinnedComposer,
+    toggleMute: () => hooks.setMuted(!currentCall.mic.userMuted),
+    end: () => hooks.stopCall(), stopScreen: hooks.stopScreen,
+  });
+  moveMeter(win);
+  signal.addEventListener("abort", () => {
+    moveMeter(window);
+    if (talkWindow === win) {
+      talkWindow = null;
+      hooks.endTalking(false);
+    }
+  }, { once: true });
+  return view;
+});
+
+pinButton.addEventListener("click", async () => {
+  try {
+    await pinned.open();
+    render(currentCall);
+  } catch (error) {
+    console.warn("Could not pin Sidekick.", error);
+    setStatus("Couldn't pin Sidekick. Try Pin Sidekick again.", "error");
+  }
+});
+
+export function closePinnedOrb() {
+  pinned.close();
 }
 
 const LABELS = {
@@ -65,6 +100,8 @@ export function render(call) {
   const showHint = ptt && (state === "listening" || (state === "hearing" && tap && call.mic.held));
   const label = showHint ? hint : state === "listening" ? "Listening" : LABELS[state];
   const message = idle ? notice.message : call.notice ?? label;
+  pinButton.hidden = !canPin || !call || (call.link !== "live" && call.link !== "reconnecting");
+  if (!call) closePinnedOrb();
   cameraScreen.dataset.voiceState = state;
   if (state !== "searching") {
     clearTimeout(searchCue);
@@ -88,17 +125,27 @@ export function render(call) {
   callButton.classList.toggle("recording", Boolean(call?.mic.held));
   if (call && !ptt) callButton.setAttribute("aria-pressed", String(muted));
   else callButton.removeAttribute("aria-pressed");
-  if (call) callButton.setAttribute("aria-keyshortcuts", ariaKey(ptt ? voiceShortcuts.talk : voiceShortcuts.mute));
+  if (call && !(ptt && muted)) callButton.setAttribute("aria-keyshortcuts", ariaKey(ptt ? voiceShortcuts.talk : voiceShortcuts.mute));
   else callButton.removeAttribute("aria-keyshortcuts");
-  setLabel(callButton, !call ? "Start voice" : ptt ? gesture : muted ? "Unmute microphone" : "Mute microphone");
+  setLabel(callButton, !call ? "Start voice" : muted ? "Unmute microphone" : ptt ? gesture : "Mute microphone");
   stopVoiceButton.hidden = !call;
-  if (!voiceOrb) return;
-  const action = !call ? "Start voice" : ptt ? gesture : STOPPABLE.has(state) ? "Stop Sidekick" : null;
-  if (ptt) voiceOrb.setAttribute("aria-keyshortcuts", ariaKey(voiceShortcuts.talk));
-  else voiceOrb.removeAttribute("aria-keyshortcuts");
-  setLabel(voiceOrb, action ?? label);
-  if (action) voiceOrb.removeAttribute("aria-disabled");
-  else voiceOrb.setAttribute("aria-disabled", "true");
+  const view = pinned.view;
+  if (view) {
+    view.root.dataset.voiceState = state;
+    if (view.status.textContent !== message) view.status.textContent = message;
+    view.mute.textContent = muted ? "Unmute" : "Mute";
+    setLabel(view.mute, muted ? "Unmute microphone" : "Mute microphone");
+  }
+  const talkAction = muted ? "Unmute microphone" : gesture;
+  const action = !call ? "Start voice" : ptt ? talkAction : STOPPABLE.has(state) ? "Stop Sidekick" : null;
+  for (const orb of [voiceOrb, view?.orb]) {
+    if (!orb) continue;
+    if (ptt && !muted) orb.setAttribute("aria-keyshortcuts", ariaKey(voiceShortcuts.talk));
+    else orb.removeAttribute("aria-keyshortcuts");
+    setLabel(orb, action ?? label);
+    if (action) orb.removeAttribute("aria-disabled");
+    else orb.setAttribute("aria-disabled", "true");
+  }
 }
 
 /** The screen wake lock: held while a call is up (reconnecting included), so a phone screen does not sleep mid-call. */
@@ -170,8 +217,8 @@ export function startLevels() {
     console.warn("Could not start the voice level meter.", error);
     return;
   }
-  meter = { context, analysers: new Map(), samples: new Float32Array(1024), level: 0, shown: 0, frame: 0 };
-  const tick = () => {
+  meter = { context, analysers: new Map(), samples: new Float32Array(1024), level: 0, shown: 0, frame: 0, win: window };
+  meter.tick = () => {
     let loudest = 0;
     for (const analyser of meter.analysers.values()) {
       loudest = Math.max(loudest, rms(analyser, meter.samples));
@@ -181,11 +228,21 @@ export function startLevels() {
     meter.level = Math.max(level, meter.level * 0.85);
     if (Math.abs(meter.level - meter.shown) > 0.004) {
       meter.shown = meter.level;
-      voiceOrb?.style.setProperty("--level", meter.level.toFixed(3));
+      const level = meter.level.toFixed(3);
+      voiceOrb?.style.setProperty("--level", level);
+      pinned.view?.orb.style.setProperty("--level", level);
     }
-    meter.frame = requestAnimationFrame(tick);
+    meter.frame = meter.win.requestAnimationFrame(meter.tick);
   };
-  meter.frame = requestAnimationFrame(tick);
+  meter.frame = meter.win.requestAnimationFrame(meter.tick);
+}
+
+/** The browser can pause animation frames in the hidden tab while the pinned window stays visible. */
+function moveMeter(win) {
+  if (!meter || meter.win === win) return;
+  meter.win.cancelAnimationFrame(meter.frame);
+  meter.win = win;
+  meter.frame = win.requestAnimationFrame(meter.tick);
 }
 
 /** Add a stream to the meter. It is never connected to the speakers, so nothing plays twice. */
@@ -232,7 +289,7 @@ export function cue(kind) {
 
 export function stopLevels() {
   if (!meter) return;
-  cancelAnimationFrame(meter.frame);
+  meter.win.cancelAnimationFrame(meter.frame);
   void meter.context.close();
   meter = null;
   voiceOrb?.style.setProperty("--level", "0");
@@ -240,24 +297,35 @@ export function stopLevels() {
 
 /** The floating orb can attach to its own window and call the returned function when it closes. */
 export function attachVoiceKeys(win) {
-  return bindVoiceKeys(win, { getCall: () => currentCall, preferences: () => voiceShortcuts, ...hooks });
+  return bindVoiceKeys(win, {
+    ...hooks, getCall: () => currentCall, preferences: () => voiceShortcuts,
+    beginTalking: options => beginTalkingIn(win, options),
+  });
 }
 
-function attachTalkButton(button, handsFreeAction) {
+function beginTalkingIn(win, options) {
+  if (!hooks.beginTalking(options)) return false;
+  talkWindow = win;
+  return true;
+}
+
+function attachTalkButton(button, handsFreeAction, signal) {
+  const win = button.ownerDocument.defaultView;
   let held = null;
   button.addEventListener("click", () => {
     if (!currentCall) void hooks.startCall();
+    else if (currentCall.mic.ptt && currentCall.mic.userMuted) hooks.setMuted(false);
     else if (!currentCall.mic.ptt) handsFreeAction();
     else if (voiceShortcuts.mode === "tap") {
       if (currentCall.mic.held) hooks.endTalking(true);
-      else hooks.beginTalking();
+      else beginTalkingIn(win);
     }
-  });
+  }, { signal });
   button.addEventListener("pointerdown", event => {
-    if (voiceShortcuts.mode !== "hold" || event.button !== 0 || !event.isPrimary || !hooks.beginTalking()) return;
+    if (voiceShortcuts.mode !== "hold" || event.button !== 0 || !event.isPrimary || !beginTalkingIn(win)) return;
     held = { id: event.pointerId, turn: currentCall.turn };
     button.setPointerCapture(event.pointerId);
-  });
+  }, { signal });
   function release(event, send) {
     if (held?.id !== event.pointerId) return;
     const { turn } = held;
@@ -267,14 +335,17 @@ function attachTalkButton(button, handsFreeAction) {
   button.addEventListener("pointerup", event => {
     const hit = button.ownerDocument.elementFromPoint(event.clientX, event.clientY);
     release(event, button.contains(hit));
-  });
-  button.addEventListener("lostpointercapture", event => release(event, false));
+  }, { signal });
+  button.addEventListener("lostpointercapture", event => release(event, false), { signal });
 }
 
 attachTalkButton(callButton, () => hooks.setMuted(!currentCall.mic.userMuted));
-if (voiceOrb) attachTalkButton(voiceOrb, () => {
-  if (STOPPABLE.has(voiceState(currentCall))) hooks.stopSidekick();
-});
+function attachOrb(orb, signal) {
+  attachTalkButton(orb, () => {
+    if (STOPPABLE.has(voiceState(currentCall))) hooks.stopSidekick();
+  }, signal);
+}
+if (voiceOrb) attachOrb(voiceOrb);
 stopVoiceButton.addEventListener("click", () => hooks.stopCall());
 retryButton.addEventListener("click", () => {
   if (!currentCall) void hooks.startCall();
