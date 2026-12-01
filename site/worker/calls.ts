@@ -54,9 +54,11 @@ async function hangUpAtOpenAI(env: Cloudflare.Env, id: string) {
  * End a call: whoever marks it ended hangs it up, so two sweeps never both do. A hangup that fails (network, 429,
  * 5xx) puts the call back to live, and the next sweep tries again.
  */
-async function endCall(env: Cloudflare.Env, id: string) {
+async function endCall(env: Cloudflare.Env, id: string, expiredBy?: number) {
   const db = database(env);
-  const claimed = await db.prepare("UPDATE calls SET state = 'ended' WHERE id = ? AND state = 'live'").bind(id).run();
+  const claimed = await db.prepare(
+    "UPDATE calls SET state = 'ended' WHERE id = ? AND state = 'live'" + (expiredBy === undefined ? "" : " AND paid_until <= ?"),
+  ).bind(id, ...(expiredBy === undefined ? [] : [expiredBy])).run();
   if (!claimed.meta.changes) return;
   if (!(await hangUpAtOpenAI(env, id))) {
     await db.prepare("UPDATE calls SET state = 'live' WHERE id = ? AND state = 'ended'").bind(id).run();
@@ -70,7 +72,7 @@ export async function sweep(env: Cloudflare.Env, now = Date.now()) {
   const { results } = await database(env).prepare(
     `SELECT ${COLUMNS} FROM calls WHERE state = 'live'` + (week === "open" ? " AND paid_until <= ?" : ""),
   ).bind(...(week === "open" ? [now] : [])).all<Call>();
-  await Promise.all(results.filter((call) => verdict(call, now, week) === "hang up").map((call) => endCall(env, call.id)));
+  await Promise.all(results.filter((call) => verdict(call, now, week) === "hang up").map((call) => endCall(env, call.id, week === "open" ? now : undefined)));
 }
 
 export type Created = { ok: true; id: string; sdp: string } | { ok: false; status: number; body: { error?: { code?: string } } };
@@ -116,10 +118,11 @@ export async function reportIn(env: Cloudflare.Env, user: string, id: unknown) {
   const now = Date.now();
   const call = typeof id === "string" ? await readCall(db, id) : null;
   if (!call || call.user !== user) return callOver();
-  const next = verdict(call, now, await weekState(env, now));
+  const week = await weekState(env, now);
+  const next = verdict(call, now, week);
   if (next === "ended") return callOver();
   if (next === "hang up") {
-    await endCall(env, call.id);
+    await endCall(env, call.id, week === "open" ? now : undefined);
     return callOver();
   }
   const paidUntil = Math.max(call.paidUntil, now + LEASE_MS);
