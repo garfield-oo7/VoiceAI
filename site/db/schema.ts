@@ -10,7 +10,7 @@ export const library = sqliteTable("library", {
   prompt: text("prompt"),
 }, (table) => [index("library_created_at_id").on(table.createdAt, table.id)]);
 
-/** Open-week usage: what each ChatGPT user (and "*", everyone) used of each allowance on each Singapore day. */
+/** Unused: the open week's daily limits counted here until they were removed. Kept so no migration drops it. */
 export const usage = sqliteTable("usage", {
   day: text("day").notNull(),
   who: text("who").notNull(),
@@ -26,12 +26,14 @@ export const siteState = sqliteTable("site_state", {
 
 /**
  * Open-week voice calls: one row per Realtime call the worker opened. A call may run until `paid_until` (ms since
- * the epoch), which only grows as its voice time is charged; past it, or once the week closes, the worker hangs it up.
+ * the epoch), which moves to a minute ahead each time its page reports in; past it, or once the week closes, the
+ * worker hangs it up (site/worker/calls.ts).
  */
 export const calls = sqliteTable("calls", {
   id: text("id").primaryKey(),
   user: text("user").notNull(),
   day: text("day").notNull(),
   paidUntil: integer("paid_until").notNull(),
-  state: text("state", { enum: ["live", "ended"] }).notNull(),
+  hangupClaimUntil: integer("hangup_claim_until").notNull().default(0),
+  state: text("state", { enum: ["live", "ending", "ended"] }).notNull(),
 }, (table) => [index("calls_state_paid_until").on(table.state, table.paidUntil)]);

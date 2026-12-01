@@ -34,7 +34,7 @@ export function voiceState(call) {
   if (call.link !== "live") return call.link;
   const { turn, mic } = call;
   if (call.heard || (turn?.origin === "ptt" && mic.held)) return "hearing";
-  if (call.output) return "speaking";
+  if (call.output?.playing) return "speaking";
   if (turn?.phase === "searching") return "searching";
   if (turn?.phase === "settling" || turn?.phase === "thinking") return "thinking";
   if (mic.userMuted) return "muted";
@@ -137,6 +137,19 @@ export function setStatus(message, state = "live", { retry = false } = {}) {
 /** The orb's loudness meter: one AnalyserNode per stream (the mic and Sidekick's voice), read each frame. */
 let meter = null;
 
+function rms(analyser, samples) {
+  analyser.getFloatTimeDomainData(samples);
+  let sum = 0;
+  for (const sample of samples) sum += sample * sample;
+  return Math.sqrt(sum / samples.length);
+}
+
+/** Measured speaker-stream level when the peer does not supply inbound audio stats. */
+export function remoteLevel() {
+  const analyser = meter?.analysers.get("remote");
+  if (analyser && meter.context.state === "running") return rms(analyser, meter.samples);
+}
+
 /** Start the meter in the start tap, so the AudioContext is allowed to run. The orb is decoration: a failure only stills it. */
 export function startLevels() {
   stopLevels();
@@ -152,10 +165,7 @@ export function startLevels() {
   const tick = () => {
     let loudest = 0;
     for (const analyser of meter.analysers.values()) {
-      analyser.getFloatTimeDomainData(meter.samples);
-      let sum = 0;
-      for (const sample of meter.samples) sum += sample * sample;
-      loudest = Math.max(loudest, Math.sqrt(sum / meter.samples.length));
+      loudest = Math.max(loudest, rms(analyser, meter.samples));
     }
     // -60 dB (silence) to -10 dB (loud speech) maps to 0 to 1; it rises at once and falls over a few frames.
     const level = Math.min(1, Math.max(0, (20 * Math.log10(loudest || 1e-9) + 60) / 50));

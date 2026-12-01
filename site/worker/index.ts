@@ -1,16 +1,13 @@
 import handler from "vinext/server/fetch-handler";
 import { runWithConnectorBinding } from "../lib/connector-context";
 import type { ConnectorBinding } from "../lib/connector-contract.mjs";
-import { sweep } from "./calls";
+import { scheduleSweep } from "./calls";
 import { serverRoute } from "./routes";
 
 const worker = {
   fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext<{ CONNECTORS?: ConnectorBinding }>) {
-    // Sites has no Cron Trigger, so every request the worker serves also hangs up the calls whose paid time ran out.
-    ctx.waitUntil(sweep(env).catch((error) => {
-      console.error("Could not sweep voice calls", error instanceof Error ? error.message : "Unknown error");
-    }));
-    const response = serverRoute(request, env);
+    scheduleSweep(env, ctx);
+    const response = serverRoute(request, env, ctx);
     if (response) return response;
     let binding = ctx.props?.CONNECTORS;
     // Local preview emulates the same request-scoped capability. This branch and

@@ -1,25 +1,29 @@
-// The Site's voice calls. The worker opens each Realtime call itself (the page sends its SDP offer and gets back only
-// the answer, never a credential), records it in D1 with the time it is paid until, and hangs it up once that time
-// passes or the week closes. verdict() is the one rule for what happens to a call; everything here acts on it.
-import { LIMITS, database, release, reserve, singaporeDay, weekState, type WeekState } from "./open-week";
-import { NotSent, apiKey, openai } from "./openai";
+// The Site records each OpenAI call in D1. A live lease can renew until OPEN_UNTIL.
+// An ending call stays eligible for cleanup until OpenAI confirms the hangup.
+import { database, singaporeDay, weekState, type WeekState } from "./open-week";
+import { apiKey, openai } from "./openai";
 
-/** A row of the calls table. `paidUntil` is in ms since the epoch. */
-export type Call = { id: string; user: string; day: string; paidUntil: number; state: "live" | "ended" };
-type Verdict = "ended" | "hang up" | "charge" | "wait";
+export const CALLS = {
+  /** A call whose page stops reporting in is hung up this long after its last report, at the next request served. */
+  leaseSeconds: 60,
+  /** The page ends a call after this long with nothing said, heard, typed or answered (web/live/call.js). */
+  idleEndSeconds: 60,
+};
 
-const SLICE_MS = LIMITS.sliceSeconds * 1000;
+/** A row of the calls table. `paidUntil` (the paid_until column) is when the call is hung up unless its page reports in. */
+export type Call = { id: string; user: string; day: string; paidUntil: number; state: "live" | "ending" | "ended" };
+type Verdict = "ended" | "hang up" | "renew";
+
+const LEASE_MS = CALLS.leaseSeconds * 1000;
+const HANGUP_TIMEOUT_MS = 15_000;
+// Allow the upstream timeout to settle before another worker takes over.
+const HANGUP_CLAIM_MS = HANGUP_TIMEOUT_MS + 5_000;
 const noStore = { "Cache-Control": "no-store" };
 
-/**
- * What happens to `call` now: it has ended; it is hung up (its paid time ran out, or the week closed or paused); its
- * next slice is charged (less than one slice of paid time is left); or it waits. A call is never paid more than two
- * slices ahead of the clock, so a page that reports in too often gets nothing more.
- */
+/** What happens to `call` now: it has ended; it is hung up (its page stopped reporting in, or the week closed or paused); or it runs on. */
 export function verdict(call: Call, now: number, week: WeekState): Verdict {
   if (call.state !== "live") return "ended";
-  if (week !== "open" || call.paidUntil <= now) return "hang up";
-  return call.paidUntil - now <= SLICE_MS ? "charge" : "wait";
+  return week !== "open" || call.paidUntil <= now ? "hang up" : "renew";
 }
 
 const COLUMNS = "id, user, day, paid_until AS paidUntil, state";
@@ -28,13 +32,16 @@ function readCall(db: D1Database, id: string) {
   return db.prepare(`SELECT ${COLUMNS} FROM calls WHERE id = ?`).bind(id).first<Call>();
 }
 
-/** Hang up a Realtime call at OpenAI: true once it is over there (hung up now, or already gone). */
-async function hangUpAtOpenAI(env: Cloudflare.Env, id: string) {
+/**
+ * Hang up a Realtime call at OpenAI: true once it is over there (hung up now, or already gone). Hanging up a call the
+ * page had just ended ran past a 5 s wait twice and once took about 5.5 s (measured 2026-12-01), so the wait is 15 s.
+ */
+async function hangUpAtOpenAI(env: Cloudflare.Env, id: string, timeout = HANGUP_TIMEOUT_MS) {
   try {
     const response = await fetch(`${openai(env)}/realtime/calls/${encodeURIComponent(id)}/hangup`, {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey(env)}` },
-      signal: AbortSignal.timeout(5_000),
+      signal: AbortSignal.timeout(timeout),
     });
     if (response.ok || response.status === 404) return true;
     console.error("Realtime hangup failed", response.status);
@@ -44,66 +51,61 @@ async function hangUpAtOpenAI(env: Cloudflare.Env, id: string) {
   return false;
 }
 
-/**
- * End a call: whoever marks it ended hangs it up, so two sweeps never both do. A hangup that fails (network, 429,
- * 5xx) puts the call back to live, and the next sweep tries again.
- */
-async function endCall(env: Cloudflare.Env, id: string) {
+/** Only the current claim may finish an attempt or release it for retry. */
+async function finishHangup(env: Cloudflare.Env, id: string) {
   const db = database(env);
-  const claimed = await db.prepare("UPDATE calls SET state = 'ended' WHERE id = ? AND state = 'live'").bind(id).run();
-  if (!claimed.meta.changes) return;
-  if (!(await hangUpAtOpenAI(env, id))) {
-    await db.prepare("UPDATE calls SET state = 'live' WHERE id = ? AND state = 'ended'").bind(id).run();
-  }
+  const now = Date.now();
+  const claimUntil = now + HANGUP_CLAIM_MS;
+  const claim = await db.prepare(
+    "UPDATE calls SET hangup_claim_until = ? WHERE id = ? AND state = 'ending' AND hangup_claim_until <= ?",
+  ).bind(claimUntil, id, now).run();
+  if (!claim.meta.changes) return;
+
+  const remaining = claimUntil - Date.now();
+  if (remaining <= 0) return;
+  const ended = await hangUpAtOpenAI(env, id, Math.min(remaining, HANGUP_TIMEOUT_MS));
+  await db.prepare(
+    "UPDATE calls SET state = ?, hangup_claim_until = 0 WHERE id = ? AND state = 'ending' AND hangup_claim_until = ?",
+  ).bind(ended ? "ended" : "ending", id, claimUntil).run();
 }
 
-/** Hang up every call verdict() says to: run on every request the worker serves (Sites has no Cron Trigger). */
-export async function sweep(env: Cloudflare.Env, now = Date.now()) {
+async function expireCall(env: Cloudflare.Env, id: string, expiredBy?: number) {
+  const claimed = await database(env).prepare(
+    "UPDATE calls SET state = 'ending', paid_until = 0 WHERE id = ? AND state = 'live'" +
+    (expiredBy === undefined ? "" : " AND paid_until <= ?"),
+  ).bind(id, ...(expiredBy === undefined ? [] : [expiredBy])).run();
+  if (claimed.meta.changes) await finishHangup(env, id);
+}
+
+/** Retry pending hangups and end expired calls whenever the worker serves a request. */
+async function sweep(env: Cloudflare.Env, now = Date.now()) {
   if (!env.DB || !apiKey(env)) return;
   const week = await weekState(env, now);
+  const live = week === "open" ? "(state = 'live' AND paid_until <= ?)" : "state = 'live'";
   const { results } = await database(env).prepare(
-    `SELECT ${COLUMNS} FROM calls WHERE state = 'live'` + (week === "open" ? " AND paid_until <= ?" : ""),
-  ).bind(...(week === "open" ? [now] : [])).all<Call>();
-  await Promise.all(results.filter((call) => verdict(call, now, week) === "hang up").map((call) => endCall(env, call.id)));
+    `SELECT id, state FROM calls WHERE ${live} OR (state = 'ending' AND hangup_claim_until <= ?)`,
+  ).bind(...(week === "open" ? [now] : []), now).all<Pick<Call, "id" | "state">>();
+  await Promise.all(results.map(({ id, state }) =>
+    state === "ending" ? finishHangup(env, id) : expireCall(env, id, week === "open" ? now : undefined)));
+}
+
+export function scheduleSweep(env: Cloudflare.Env, ctx: ExecutionContext) {
+  ctx.waitUntil(sweep(env).catch((error) => {
+    console.error("Could not sweep voice calls", error instanceof Error ? error.message : "Unknown error");
+  }));
 }
 
 export type Created = { ok: true; id: string; sdp: string } | { ok: false; status: number; body: { error?: { code?: string } } };
 
-/**
- * Admit a new call for `user`: take one session and its first slice of voice time, then `create` it at OpenAI. The
- * reservations are given back only when OpenAI refused the call or was never reached. The call is recorded before its
- * answer goes back. A user's calls at once all draw on the same voice time.
- */
+/** Open a call for `user` at OpenAI with `create`, and record it before its answer goes back. */
 export async function admitCall(
   env: Cloudflare.Env, user: string, create: () => Promise<Created>,
-): Promise<{ ok: true; call: Call; sdp: string } | { ok: false; refusal?: Response; failure?: Created }> {
-  const session = await reserve(env, user, "sessions", 1);
-  if (session instanceof Response) return { ok: false, refusal: session };
-  const voice = await reserve(env, user, "voiceSeconds", LIMITS.sliceSeconds, { partial: true });
-  if (voice instanceof Response) {
-    await release(env, user, "sessions", session);
-    return { ok: false, refusal: voice };
-  }
-  const giveBack = async () => {
-    await release(env, user, "sessions", session);
-    await release(env, user, "voiceSeconds", voice);
-  };
-  let created: Created;
+): Promise<{ ok: true; call: Call; sdp: string } | { ok: false; failure: Created }> {
+  const created = await create();
+  if (!created.ok) return { ok: false, failure: created };
+  const call: Call = { id: created.id, user, day: singaporeDay(), paidUntil: Math.min(Date.now() + LEASE_MS, Date.parse(env.OPEN_UNTIL ?? "")), state: "live" };
   try {
-    created = await create();
-  } catch (error) {
-    // Only a request that never reached OpenAI is given back; one cut off may have started a call we cannot name.
-    if (error instanceof NotSent) await giveBack();
-    throw error;
-  }
-  if (!created.ok) {
-    await giveBack();
-    return { ok: false, failure: created };
-  }
-  const call: Call = { id: created.id, user, day: singaporeDay(), paidUntil: Date.now() + voice.amount * 1000, state: "live" };
-  const db = database(env);
-  try {
-    await db.prepare("INSERT INTO calls (id, user, day, paid_until, state) VALUES (?, ?, ?, ?, 'live')")
+    await database(env).prepare("INSERT INTO calls (id, user, day, paid_until, state) VALUES (?, ?, ?, ?, 'live')")
       .bind(call.id, call.user, call.day, call.paidUntil).run();
   } catch (error) {
     await hangUpAtOpenAI(env, call.id);
@@ -112,47 +114,48 @@ export async function admitCall(
   return { ok: true, call, sdp: created.sdp };
 }
 
-function paid(call: Call, now: number) {
+/** Remaining lease time in the units expected by the page. */
+function untilAnswer(call: Call, now: number) {
   return Response.json({ paidSeconds: Math.max(0, Math.floor((call.paidUntil - now) / 1000)) }, { headers: noStore });
 }
 
+function callOver() {
+  return Response.json(
+    { error: "This voice call has ended. Tap Retry to start a new one.", code: "call_ended", final: true },
+    { status: 409, headers: noStore },
+  );
+}
+
 /**
- * A live call's page reporting in. Only a live call of this user's is paid for, at most one slice at a time, and only
- * when verdict() says so; the answer says how long the call is paid for. A call that is over answers 409, final.
+ * A live call's page reporting in: a live call of this user's runs on until a lease from now. A call that is over, or
+ * not this user's, answers 409, final.
  */
 export async function reportIn(env: Cloudflare.Env, user: string, id: unknown) {
   const db = database(env);
   const now = Date.now();
   const call = typeof id === "string" ? await readCall(db, id) : null;
-  const over = () => Response.json(
-    { error: "This voice call has ended. Tap Retry to start a new one.", code: "call_ended", final: true },
-    { status: 409, headers: noStore },
-  );
-  if (!call || call.user !== user) return over();
-  const next = verdict(call, now, await weekState(env, now));
-  if (next === "ended") return over();
+  if (!call || call.user !== user) return callOver();
+  const week = await weekState(env, now);
+  const next = verdict(call, now, week);
+  if (next === "ended") return callOver();
   if (next === "hang up") {
-    await endCall(env, call.id);
-    return over();
+    await expireCall(env, call.id, week === "open" ? now : undefined);
+    return callOver();
   }
-  if (next === "wait") return paid(call, now);
-  // Only the report that moves paid_until on from what was read charges; one sent alongside it waits.
-  const extended = { ...call, paidUntil: call.paidUntil + SLICE_MS };
-  const moved = await db.prepare("UPDATE calls SET paid_until = ? WHERE id = ? AND state = 'live' AND paid_until = ?")
-    .bind(extended.paidUntil, call.id, call.paidUntil).run();
-  if (!moved.meta.changes) {
-    const latest = await readCall(db, call.id);
-    return latest?.state === "live" ? paid(latest, now) : over();
+  const closesAt = Date.parse(env.OPEN_UNTIL ?? "");
+  const paidUntil = Math.min(Math.max(call.paidUntil, now + LEASE_MS), closesAt);
+  const renewed = await db.prepare("UPDATE calls SET paid_until = MIN(MAX(paid_until, ?), ?) WHERE id = ? AND state = 'live'")
+    .bind(paidUntil, closesAt, call.id).run();
+  return renewed.meta.changes ? untilAnswer({ ...call, paidUntil }, Date.now()) : callOver();
+}
+
+/** The page ended its call (End, a minute of quiet, the tab closing): hang it up now if it is this user's and live. */
+export async function hangUp(env: Cloudflare.Env, user: string, id: unknown, ctx: ExecutionContext) {
+  if (typeof id === "string") {
+    const ending = await database(env).prepare(
+      "UPDATE calls SET state = 'ending', paid_until = 0 WHERE id = ? AND user = ? AND state = 'live'",
+    ).bind(id, user).run();
+    if (ending.meta.changes && apiKey(env)) ctx.waitUntil(finishHangup(env, id));
   }
-  const shrink = (ms: number) => db.prepare("UPDATE calls SET paid_until = paid_until - ? WHERE id = ?").bind(ms, call.id).run();
-  let charged: Awaited<ReturnType<typeof reserve>>;
-  try {
-    charged = await reserve(env, user, "voiceSeconds", LIMITS.sliceSeconds, { partial: true });
-  } catch (error) {
-    await shrink(SLICE_MS);
-    throw error;
-  }
-  const short = SLICE_MS - (charged instanceof Response ? 0 : charged.amount * 1000);
-  if (short) await shrink(short);
-  return charged instanceof Response ? charged : paid({ ...extended, paidUntil: extended.paidUntil - short }, now);
+  return new Response(null, { status: 204, headers: noStore });
 }

@@ -4,8 +4,8 @@ import { camera, captureFrame, flashShutter } from "../camera.js";
 import { renderVoicePill, selectedOptions } from "../settings.js";
 import { amendTurn, openConversation, recordTurn } from "../store.js";
 import { addFrameThumb, addTranscript, clearAnswerChips, removeLiveRow, renderHistory } from "../ui.js";
-import { finishSpeech, followSpeech, heardWords, listenSpeech, renderSpeech, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
-import { cue, measureLevel, render, setStatus, startLevels, stopLevels } from "./stage.js";
+import { finishSpeech, followSpeech, heardWords, inboundAudio, listenSpeech, renderSpeech, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
+import { cue, measureLevel, remoteLevel, render, setStatus, startLevels, stopLevels } from "./stage.js";
 import { runTool } from "./tools.js";
 import {
   audioUnlock, currentCall, EVENT, hasSettings, ITEM, openMic, openPeer, plain, plainError, playSpeaker, refreshSoundOutputs, refuseVoice,
@@ -13,10 +13,13 @@ import {
 } from "./transport.js";
 
 const MIC_RESUME_DELAY_MS = 400;
-/** A time report that failed to arrive is sent again after this long. */
+/** A report that failed to arrive is sent again after this long. */
 const METER_RETRY_SECONDS = 5;
-/** A metered call reports in this long before its paid time runs out. */
+/** A Site call reports in this long before the time the worker would hang it up. */
 const METER_LEAD_SECONDS = 20;
+const SITE_CALL_VERSION = 1;
+/** Why a Site call ended itself after `access.idleEndSeconds` of standby (the worker sets 60). */
+const QUIET_ENDED = "Call ended after a minute of quiet. Tap to start again.";
 /** A mic that takes longer than this to arrive is waiting on the browser's permission prompt. */
 const MIC_PROMPT_MS = 300;
 /**
@@ -275,7 +278,7 @@ function revive(call, turn, phase) {
 /** The only sender of response.create. */
 function maybeRespond(call) {
   if (call.link !== "live") return;
-  if (!unfinished(call.turn) && call.queue.length && !call.output) call.turn = call.queue.shift();
+  if (!unfinished(call.turn) && call.queue.length && !call.output?.playing) call.turn = call.queue.shift();
   const turn = call.turn;
   if (!unfinished(turn) || !turn.owes || call.response || call.heard) return;
   if ([...turn.tools.values()].some(({ state }) => state === "running")) return;
@@ -291,9 +294,13 @@ function maybeRespond(call) {
 }
 
 /** Nothing is being said, heard or answered: a reconnect here loses nothing. */
+function quiet(call, { pendingSpeech = false } = {}) {
+  return !unfinished(call.turn) && !call.queue.length && !call.response && !call.output?.playing &&
+    (pendingSpeech || !call.heard) && !call.mic.held;
+}
+
 function atBoundary(call) {
-  return call.link === "live" && !unfinished(call.turn) && !call.queue.length && !call.response && !call.output &&
-    !call.heard && !call.mic.held;
+  return call.link === "live" && quiet(call);
 }
 
 /** After every transition: send what is owed, reconnect for a settings change at a boundary, then redraw. */
@@ -301,7 +308,44 @@ function step(call) {
   if (currentCall !== call) return;
   maybeRespond(call);
   if (call.relinkWanted && atBoundary(call)) void relink(call);
+  show(call);
+}
+
+/** Redraw after a transition and keep the standby count: every transition in this file ends here. */
+function show(call) {
   render(call);
+  watchStandby(call);
+}
+
+/**
+ * On the Site, a call in standby for `access.idleEndSeconds` ends. Standby is atBoundary: nothing said, heard, held,
+ * typed or answered, and no audio playing; muted or not, camera on or not. The count starts when standby does, keeps
+ * running through events that leave it in standby, and starts again after anything else (or a keystroke, `stirred`).
+ */
+function watchStandby(call, { stirred = false } = {}) {
+  const seconds = access.idleEndSeconds;
+  if (!seconds) return;
+  const eligible = currentCall === call && (call.link === "live" || call.settingsReconnect);
+  const standing = eligible && quiet(call);
+  if (standing && call.standbyTimer && !stirred) return;
+  clearTimeout(call.standbyTimer);
+  call.standbyTimer = null;
+  if (stirred || !eligible || !quiet(call, { pendingSpeech: true })) call.standbyDeadline = null;
+  // A candidate holds the timer until we know whether the sound was speech.
+  // Dropping it resumes the old deadline. An accepted turn clears it as activity.
+  if (!standing) return;
+  const now = performance.now();
+  call.standbyDeadline ??= now + seconds * 1000;
+  call.standbyTimer = setTimeout(() => {
+    call.standbyTimer = null;
+    // An unconfirmed buffer stop needs one last energy sample at the deadline.
+    if (currentCall === call && quiet(call) && !call.output) stopCall(QUIET_ENDED);
+  }, Math.max(0, call.standbyDeadline - now));
+}
+
+/** Typing in the composer during a call is activity: the standby count starts again. */
+export function stirCall() {
+  if (currentCall) watchStandby(currentCall, { stirred: true });
 }
 
 /** Take on options the session now runs with: the pace B1's highlight follows, and the echo guard if audio is playing. */
@@ -312,7 +356,7 @@ function adopt(call, options) {
     call.pace.msPerWeight *= speed / call.options.speed;
     call.pace.msPerToken = SPEECH_MS_PER_TOKEN / call.options.speed;
   }
-  const guard = Boolean(call.output) && !call.options.allowInterrupt && !call.mic.ptt;
+  const guard = Boolean(call.output?.playing) && !call.options.allowInterrupt && !call.mic.ptt;
   if (guard !== call.mic.echoGuard) {
     clearTimeout(call.micResumeTimer);
     call.mic.echoGuard = guard;
@@ -452,6 +496,58 @@ function finishResponse(call, response) {
   if (turn) flushTools(call, turn);
 }
 
+function guardPlayback(call, playing) {
+  if (playing && !call.options.allowInterrupt && !call.mic.ptt) {
+    clearTimeout(call.micResumeTimer);
+    call.mic.echoGuard = true;
+    applyMic(call);
+  } else if (!playing && call.mic.echoGuard) {
+    clearTimeout(call.micResumeTimer);
+    call.micResumeTimer = setTimeout(() => {
+      call.mic.echoGuard = false;
+      applyMic(call);
+      step(call);
+    }, MIC_RESUME_DELAY_MS);
+  }
+}
+
+/** OpenAI may finish generating well before the last samples play. Recover a missing playback stop only after silence. */
+async function watchPlaybackEnd(call) {
+  const { output } = call;
+  if (!access.voiceRelay || !output || output.responseId !== call.completedResponse || output.watchingEnd) return;
+  output.watchingEnd = true;
+  const peer = call.peer;
+  const current = () => currentCall === call && call.peer === peer && call.output === output;
+  let lastAudio = performance.now();
+  let previousEnergy, sampledAt = lastAudio;
+  while (current()) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (!current()) return;
+    const stats = await inboundAudio(peer);
+    if (!current()) return;
+    const now = performance.now();
+    const energy = stats?.totalAudioEnergy;
+    const level = stats?.audioLevel ?? (energy === undefined ? remoteLevel() : undefined);
+    // Use the same -60 dB silence floor as the level meter. Cumulative energy integrates squared amplitude in seconds.
+    let playing;
+    if (typeof energy === "number") playing = previousEnergy === undefined || energy - previousEnergy > 1e-6 * (now - sampledAt) / 1000;
+    else if (typeof level === "number") playing = level > 0.001;
+    else playing = peer.getReceivers?.().some(({ track }) => track?.kind === "audio" && track.readyState === "live" && !track.muted);
+    previousEnergy = energy;
+    sampledAt = now;
+    if (playing) lastAudio = now;
+    // Silence allows standby. Only a buffer event retires this output, so later audio can wake it.
+    const audible = now - lastAudio < 5000;
+    if (output.playing !== audible) {
+      output.playing = audible;
+      guardPlayback(call, audible);
+      step(call);
+    } else if (!audible && call.standbyDeadline != null && now >= call.standbyDeadline && quiet(call)) {
+      stopCall(QUIET_ENDED);
+    }
+  }
+}
+
 function handleEvent(call, event) {
   switch (event.type) {
     case EVENT.speechStarted: {
@@ -577,16 +673,13 @@ function handleEvent(call, event) {
         break;
       }
       speaker.muted = false;
-      call.output = { responseId: event.response_id, startedAt: performance.now() };
-      if (!call.options.allowInterrupt && !call.mic.ptt) {
-        clearTimeout(call.micResumeTimer);
-        call.mic.echoGuard = true;
-        applyMic(call);
-      }
+      call.output = { responseId: event.response_id, playing: true };
+      guardPlayback(call, true);
       const speech = speechFor(call, event.response_id);
       speech.startedAt = performance.now();
       followSpeech(call, speech);
       void listenSpeech(call, speech);
+      void watchPlaybackEnd(call);
       break;
     }
     case EVENT.playbackStopped:
@@ -597,14 +690,7 @@ function handleEvent(call, event) {
       if (call.output && call.output.responseId !== event.response_id && call.cancelled.has(event.response_id)) break;
       call.output = null;
       speaker.muted = false;
-      if (call.mic.echoGuard) {
-        clearTimeout(call.micResumeTimer);
-        call.micResumeTimer = setTimeout(() => {
-          call.mic.echoGuard = false;
-          applyMic(call);
-          step(call);
-        }, MIC_RESUME_DELAY_MS);
-      }
+      guardPlayback(call, false);
       if (call.speech?.response === event.response_id) {
         if (event.type === EVENT.playbackStopped) finishSpeech(call, true);
         else if (call.speech.startedAt !== null) {
@@ -654,6 +740,8 @@ function handleEvent(call, event) {
       break;
     }
     case EVENT.responseDone:
+      call.completedResponse = event.response.id;
+      void watchPlaybackEnd(call);
       if (call.speech?.response === event.response.id) {
         call.speech.tokens = event.response.usage?.output_token_details?.audio_tokens ?? 0;
         // A reply cancelled before its audio started is never played, so it never gets a stop to clear its marks.
@@ -693,8 +781,7 @@ export function stopCall(message = "Stopped", state = "idle", { retry = false } 
   for (const id of [...call.lines.keys()]) removeLiveRow(call.lines, id);
   finishSpeech(call);
   clearTimeout(call.micResumeTimer);
-  clearTimeout(call.meterTimer);
-  clearTimeout(call.paidTimer);
+  clearTimeout(call.standbyTimer);
   call.channel?.close();
   call.peer?.close();
   stopTracks(call.micStream);
@@ -727,22 +814,28 @@ function failCall(call, error) {
 }
 
 /**
- * Keep a call the Site opened paid for (`grant` is /session's answer: the call's id and how many seconds are paid).
- * The page reports in a little before the paid time runs out, and each answer says how long the call is paid for now.
- * The call ends when that time passes without a fresh answer, or when the server says it is over (a daily limit, the
- * week closed, or the call hung up). Each connection meters its own call; a reconnect starts a new one.
+ * Keep a call the Site opened going (`grant` is /session's answer: the call's id and how many seconds it runs without
+ * a report). The page reports in a little before that time runs out, and each answer gives the time again. The call
+ * ends when that time passes without a fresh answer, or when the server says it is over (the week closed or paused,
+ * or the call hung up). Each connection meters its own call; a reconnect hangs up the old one and starts a new one.
  */
 function meter(call, attempt, { call: id, paidSeconds }) {
-  clearTimeout(call.meterTimer);
+  if (attempt.signal.aborted) return endSiteCall(id);
+  let meterTimer, leaseTimer;
+  attempt.signal.addEventListener("abort", () => {
+    clearTimeout(meterTimer);
+    clearTimeout(leaseTimer);
+    endSiteCall(id);
+  }, { once: true });
   const current = () => currentCall === call && call.attempt === attempt;
-  const paidFor = (seconds) => {
-    clearTimeout(call.paidTimer);
-    call.paidTimer = setTimeout(() => {
+  const keptFor = (seconds) => {
+    clearTimeout(leaseTimer);
+    leaseTimer = setTimeout(() => {
       if (current()) stopCall("Sidekick couldn't keep the call going. Tap Retry.", "error", { retry: true });
     }, seconds * 1000);
   };
   const nextReport = (seconds) => {
-    call.meterTimer = setTimeout(report, Math.max(1, seconds - METER_LEAD_SECONDS) * 1000);
+    meterTimer = setTimeout(report, Math.max(1, seconds - METER_LEAD_SECONDS) * 1000);
   };
   const report = async () => {
     if (!current()) return;
@@ -750,13 +843,13 @@ function meter(call, attempt, { call: id, paidSeconds }) {
       const response = await api(API.heartbeat, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ call: id }),
+        body: JSON.stringify({ call: id, callVersion: SITE_CALL_VERSION }),
         signal: attempt.signal,
       });
       const body = await response.json().catch(() => ({}));
       if (!current()) return;
-      if (response.ok && body.paidSeconds > 0) {
-        paidFor(body.paidSeconds);
+      if (response.ok && Number.isFinite(body.paidSeconds) && body.paidSeconds >= 0) {
+        keptFor(body.paidSeconds);
         return nextReport(body.paidSeconds);
       }
       if (body.final || response.status === 503) {
@@ -767,10 +860,21 @@ function meter(call, attempt, { call: id, paidSeconds }) {
       if (attempt.signal.aborted) return;
       console.warn("Could not report the call's time.", error);
     }
-    if (current()) call.meterTimer = setTimeout(report, METER_RETRY_SECONDS * 1000);
+    if (current()) meterTimer = setTimeout(report, METER_RETRY_SECONDS * 1000);
   };
-  paidFor(paidSeconds);
+  keptFor(paidSeconds);
   nextReport(paidSeconds);
+}
+
+/** Ask the Site to hang up this connection's call now, instead of a minute after its reports stop. */
+function endSiteCall(id) {
+  // keepalive and no call signal: the request has to outlive the call (and the page, when it is closing).
+  api(API.endCall, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ call: id }),
+    keepalive: true,
+  }).catch(() => {});
 }
 
 export async function startCall() {
@@ -822,7 +926,7 @@ export async function startCall() {
   };
   setCurrentCall(call);
   renderHistory();
-  render(call);
+  show(call);
   renderVoicePill();
   playSpeaker(call);
   startLevels();
@@ -847,21 +951,29 @@ async function connect(call, { fresh = false } = {}) {
   const { attempt } = call;
   const current = () => currentCall === call && call.attempt === attempt;
   if (call.link !== "reconnecting") call.link = "connecting";
-  render(call);
+  show(call);
   // Only a mic that is slow to come (the browser is asking) says so; a granted one arrives in about 50 ms.
   let micIn = false;
   const asking = setTimeout(() => {
     if (!micIn && call.link === "connecting") {
       call.link = "permission";
-      render(call);
+      show(call);
     }
   }, MIC_PROMPT_MS);
   const mic = callMic(call, attempt);
+  if (access.voiceRelay) {
+    try {
+      await mic;
+    } finally {
+      clearTimeout(asking);
+    }
+    if (!current()) return;
+  }
   // The peer was reported lost before the call went live (it dropped while the mic prompt was up). Not latched in
   // transport.js: a peer that comes back is used, and a later drop is still reported.
   let lostEarly = false;
   const opened = openPeer(call, {
-    options: call.options,
+    options: access.voiceRelay && access.idleEndSeconds ? { ...call.options, callVersion: SITE_CALL_VERSION } : call.options,
     signal: attempt.signal,
     fresh,
     onMessage: (data) => receive(call, data),
@@ -883,7 +995,7 @@ async function connect(call, { fresh = false } = {}) {
     clearTimeout(asking);
     if (call.link === "permission") {
       call.link = "connecting";
-      render(call);
+      show(call);
     }
     applyMic(call);
     if (call.peer === peer) await sender.replaceTrack(stream.getAudioTracks()[0] ?? null);
@@ -902,6 +1014,7 @@ async function connect(call, { fresh = false } = {}) {
   if ((lostEarly && peer.connectionState !== "connected") || call.channel.readyState !== "open" || peer.connectionState === "failed" || peer.connectionState === "closed") {
     throw plain("The voice connection dropped while connecting. Tap Retry.");
   }
+  call.settingsReconnect = false;
   call.link = "live";
   reconcileSettings(call);
   if (!call.wasLive) {
@@ -1031,7 +1144,7 @@ function unlink(call, { lost = false, suspend = false } = {}) {
   Object.assign(call.mic, { held: false, echoGuard: false, guardedItems: new Set() });
   speaker.muted = false;
   takeOptions(call);
-  render(call);
+  show(call);
 }
 
 /** The next session runs with the options selected now; it runs before each try, so a change made meanwhile wins. */
@@ -1051,9 +1164,10 @@ function takeOptions(call) {
  * interview resent. A newer relink, a suspend or the end of the call supersedes this one (`call.attempt`).
  */
 async function relink(call, { lost = false } = {}) {
+  call.settingsReconnect = !lost;
   unlink(call, { lost });
-  const { attempt } = call;
   for (let i = 0; i < RETRY_MS.length; i++) {
+    const { attempt } = call;
     if (lost || i) await pause(attempt.signal, RETRY_MS[i]);
     if (currentCall !== call || call.attempt !== attempt) return;
     takeOptions(call);
@@ -1063,9 +1177,8 @@ async function relink(call, { lost = false } = {}) {
     } catch (error) {
       if (currentCall !== call || call.attempt !== attempt) return;
       console.warn("Could not reconnect the voice call.", error);
-      call.channel?.close();
-      call.peer?.close();
       if (error.final || i === RETRY_MS.length - 1) return failCall(call, error);
+      unlink(call);
     }
   }
 }
@@ -1075,6 +1188,7 @@ export function suspendCall() {
   const call = currentCall;
   if (!call || call.suspended) return;
   call.suspended = true;
+  call.settingsReconnect = false;
   unlink(call, { lost: true, suspend: true });
 }
 
@@ -1112,7 +1226,7 @@ export function beginTalking() {
   Object.assign(call.mic, { held: true, heldAt: performance.now() });
   applyMic(call);
   cue("listen");
-  render(call);
+  show(call);
   return true;
 }
 
