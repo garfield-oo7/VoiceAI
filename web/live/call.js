@@ -1285,7 +1285,7 @@ function setupLive(call) {
     sources: sources => { live.sources = sources; },
     caption(group) {
       const { role, published: text, id } = group;
-      if (role === "user" && !group.record) call.notice = null;
+      if (role === "user") call.notice = null;
       if (role === "assistant" && live.sources) {
         group.sources = live.sources;
         live.sources = null;
