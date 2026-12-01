@@ -66,6 +66,38 @@ test("editing or forgetting blocks old excerpts, duplicate mentions, replay and 
   assert.deepEqual(other.context("new", "daughter"), { facts: [], excerpts: [] });
 });
 
+test("excluding a source keeps its quoted answer in History but out of replay in every tab", async () => {
+  const { memory, chats, options } = await fixture();
+  const answer = { role: "assistant", text: "Her name is Mia.", at: 5 };
+  const followUp = { role: "user", text: "What about tomorrow?", at: 11 };
+  const current = { id: "current", turns: [answer] };
+  chats.push(current, { id: "other", turns: [{ role: "user", text: "My dog is Spot.", at: 2, memoryId: "dog" }] });
+  const otherTab = await openChatMemory(options);
+  const revision = memory.revision;
+
+  await memory.change("exclude", "a");
+  current.turns.push(followUp);
+  assert.deepEqual(otherTab.replay(current.turns), [followUp]);
+  assert.deepEqual(current.turns, [answer, followUp]);
+  assert.ok(otherTab.revision > revision);
+  assert.deepEqual(otherTab.context("current", "daughter").excerpts, []);
+  assert.deepEqual(otherTab.context("current", "dog").excerpts.map(row => row.text), ["My dog is Spot."]);
+});
+
+test("opening older memory with an exclusion establishes its missing replay cutoff once", async () => {
+  const { options } = await fixture();
+  const key = "sidekick.chatMemory";
+  const legacy = JSON.parse(options.storage.getItem(key));
+  delete legacy.replayCutoff;
+  legacy.excluded.push("removed");
+  options.storage.setItem(key, JSON.stringify(legacy));
+  const turns = [{ role: "assistant", text: "old answer", at: 3 }, { role: "user", text: "new question", at: 11 }];
+  for (const at of [10, 12]) {
+    const tab = await openChatMemory({ ...options, now: () => at });
+    assert.deepEqual(tab.replay(turns), [turns[1]]);
+  }
+});
+
 test("turning memory off disables context and extraction, and wiping invalidates an open tab", async () => {
   let calls = 0;
   const { memory, options } = await fixture(async () => { calls++; return []; });
