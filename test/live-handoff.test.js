@@ -143,6 +143,7 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     throw Error("Unexpected request " + url);
   };
   const auth = await import("../web/auth.js");
+  localStorage.setItem("sidekick.voiceShortcuts", JSON.stringify({ talk: { code: "KeyK", key: "k" }, mode: "tap" }));
   await auth.gate();
   const settings = await import("../web/settings.js");
   const transport = await import("../web/live/transport.js");
@@ -152,6 +153,7 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   store.connectStore({ kind: "guest", renderMemories() {}, renderHistory() {} });
   call.connectCall({ shareWithCall() {} });
   settings.connectSettings({ changed: call.applySettings });
+  assert.equal(settings.voiceShortcuts.mode, "tap");
   t.after(() => call.stopCall());
   assert.equal(settings.selectedOptions().model, "gpt-realtime-2.1");
   toggle.checked = true;
@@ -233,11 +235,18 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   principal = "visitor";
   await auth.gate();
   const siteAuth = await import("../site/public/auth.js");
-  await siteAuth.gate();
   const siteSettings = await import("../site/public/settings.js");
+  await siteAuth.gate();
   const inserted = [];
   element("#allow-interrupt").before = label => inserted.push(label);
   siteSettings.connectSettings({ changed() {} });
+  assert.equal(siteSettings.voiceShortcuts.mode, "hold");
+  assert.equal(siteSettings.voiceShortcuts.talk.code, "KeyK");
+  assert.equal(Reflect.set(siteSettings.voiceShortcuts, "mode", "tap"), false);
+  element("#talk-key-reset").dispatchEvent(new Event("click"));
+  assert.equal(siteSettings.voiceShortcuts.talk.code, "Space");
+  assert.equal(siteSettings.voiceShortcuts.mode, "hold");
+  assert.equal(JSON.parse(localStorage.getItem("sidekick.voiceShortcuts")).mode, "tap");
   assert.deepEqual(inserted, []);
   assert.equal(siteSettings.selectedOptions().model, "gpt-realtime-2.1");
 });
