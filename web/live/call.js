@@ -1,7 +1,7 @@
 import { access, api } from "../auth.js";
 import { API, CHAT_TURNS, demo, stopTracks } from "../shared.js";
 import { camera, captureFrame, captureScreenFrame, flashShutter, screenFrameSignal, screenJpeg, stopScreen, visualActive, visualChanges } from "../camera.js";
-import { renderVoicePill, selectedOptions } from "../settings.js";
+import { renderVoicePill, selectedOptions, voiceShortcuts } from "../settings.js";
 import { amendTurn, chatMemory, openConversation, recordTurn } from "../store.js";
 import { addFrameThumb, addTranscript, clearAnswerChips, removeLiveRow, renderHistory } from "../ui.js";
 import { finishSpeech, followSpeech, heardWords, inboundAudio, listenSpeech, renderSpeech, speechElapsed, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
@@ -953,6 +953,7 @@ export function stopCall(message = "Stopped", state = "idle", { retry = false } 
   for (const id of [...call.lines.keys()]) removeLiveRow(call.lines, id);
   finishSpeech(call);
   clearTimeout(call.micResumeTimer);
+  clearTimeout(call.mic.tapTimer);
   clearTimeout(call.standbyTimer);
   if (!live || channel?.readyState !== "open") {
     channel?.close();
@@ -1491,6 +1492,7 @@ function unlink(call, { lost = false, suspend = false } = {}) {
   channel?.close();
   peer?.close();
   clearTimeout(call.micResumeTimer);
+  clearTimeout(call.mic.tapTimer);
   finishSpeech(call);
   if (suspend) {
     stopTracks(call.micStream);
@@ -1623,6 +1625,9 @@ export function beginTalking({ awaitSoloRelease = false } = {}) {
   if (!send(call, { type: EVENT.clearInput })) return false;
   if (!awaitSoloRelease) accept(call, newTurn(call, "ptt"));
   Object.assign(call.mic, { held: true, heldAt: performance.now(), awaitingSoloRelease: awaitSoloRelease });
+  if (voiceShortcuts.mode === "tap" && access.idleEndSeconds) {
+    call.mic.tapTimer = setTimeout(endTalking, access.idleEndSeconds * 1000, true);
+  }
   applyMic(call);
   if (!awaitSoloRelease) cue("listen");
   show(call);
@@ -1639,6 +1644,7 @@ export function endTalking(commit) {
 /** Let go of the talk key: the speech is committed and owes its reply, or (too short, or not committed) dropped. */
 function release(call, commit) {
   const { awaitingSoloRelease } = call.mic;
+  clearTimeout(call.mic.tapTimer);
   Object.assign(call.mic, { held: false, awaitingSoloRelease: false });
   applyMic(call);
   if (!commit || performance.now() - call.mic.heldAt < 200) {
