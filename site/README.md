@@ -2,6 +2,8 @@
 
 A clean full-stack starter running on [vinext](https://github.com/cloudflare/vinext), with optional Cloudflare D1 and Drizzle support.
 
+Set the hosted Site’s `OPEN_UNTIL` to `2026-12-13T00:00:00+08:00` to keep Sidekick open through 11:59 PM Singapore time on 12 December 2026.
+
 ## Prerequisites
 
 - Node.js `>=22.13.0`

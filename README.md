@@ -110,7 +110,7 @@ Set these under Sidekick → More actions → Settings → Environment variables
 | Variable | Required | Notes |
 | --- | --- | --- |
 | `OPENAI_API_KEY` | yes, secret | pays for every visitor |
-| `OPEN_UNTIL` | yes | when the open week ends, such as `2026-12-09T00:00:00+08:00`. Unset or past: the Site says the week has ended and spends nothing |
+| `OPEN_UNTIL` | yes | set to `2026-12-13T00:00:00+08:00` to keep the preview open through 12 December 2026, Singapore time. When unset or past, the Site shows the closing notice and spends nothing |
 | `VISITOR_SECRET` | yes, secret | random, set once before the first visitor and never changed: it keys the visitor ids the page keeps chats under, so a new value forgets every visitor's saved chats |
 | `OPENAI_REALTIME_MODEL` | no | `gpt-realtime-2.1` |
 

@@ -16,8 +16,8 @@ const USER_HEADER = "oai-authenticated-user-id";
 const SINGAPORE_OFFSET_MS = 8 * 60 * 60 * 1000;
 
 export const NOTICE = {
-  ended: "Sidekick's open week has ended. Thanks for trying it.",
-  paused: "Sidekick's open week is paused. Please try again later.",
+  ended: "Sidekick's open preview has ended. Thanks for trying it.",
+  paused: "Sidekick is paused for a moment. Please try again later.",
   signIn: "Sign in with ChatGPT to use Sidekick.",
 };
 
