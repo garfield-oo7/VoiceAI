@@ -31,13 +31,16 @@ function readCall(db: D1Database, id: string) {
   return db.prepare(`SELECT ${COLUMNS} FROM calls WHERE id = ?`).bind(id).first<Call>();
 }
 
-/** Hang up a Realtime call at OpenAI: true once it is over there (hung up now, or already gone). */
+/**
+ * Hang up a Realtime call at OpenAI: true once it is over there (hung up now, or already gone). Hanging up a call the
+ * page had just ended ran past a 5 s wait twice and once took about 5.5 s (measured 2026-12-01), so the wait is 15 s.
+ */
 async function hangUpAtOpenAI(env: Cloudflare.Env, id: string) {
   try {
     const response = await fetch(`${openai(env)}/realtime/calls/${encodeURIComponent(id)}/hangup`, {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey(env)}` },
-      signal: AbortSignal.timeout(5_000),
+      signal: AbortSignal.timeout(15_000),
     });
     if (response.ok || response.status === 404) return true;
     console.error("Realtime hangup failed", response.status);
