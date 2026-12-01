@@ -18,6 +18,7 @@ const LEASE_MS = CALLS.leaseSeconds * 1000;
 const HANGUP_TIMEOUT_MS = 15_000;
 // Allow the upstream timeout to settle before another worker takes over.
 const HANGUP_CLAIM_MS = HANGUP_TIMEOUT_MS + 5_000;
+const D1_NOW_MS = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const noStore = { "Cache-Control": "no-store" };
 
 /** What happens to `call` now: it has ended; it is hung up (its page stopped reporting in, or the week closed or paused); or it runs on. */
@@ -54,16 +55,18 @@ async function hangUpAtOpenAI(env: Cloudflare.Env, id: string, timeout = HANGUP_
 /** Only the current claim may finish an attempt or release it for retry. */
 async function finishHangup(env: Cloudflare.Env, id: string) {
   const db = database(env);
-  const now = Date.now();
-  const claimUntil = now + HANGUP_CLAIM_MS;
-  const claim = await db.prepare(
-    "UPDATE calls SET hangup_claim_until = ? WHERE id = ? AND state = 'ending' AND hangup_claim_until <= ?",
-  ).bind(claimUntil, id, now).run();
-  if (!claim.meta.changes) return;
+  const started = performance.now();
+  const claimUntil = await db.prepare(
+    `UPDATE calls SET hangup_claim_until = ${D1_NOW_MS} + ?
+     WHERE id = ? AND state = 'ending' AND hangup_claim_until <= ${D1_NOW_MS}
+     RETURNING hangup_claim_until`,
+  ).bind(HANGUP_CLAIM_MS, id).first<number>("hangup_claim_until");
+  if (claimUntil === null) return;
 
-  const remaining = claimUntil - Date.now();
-  if (remaining <= 0) return;
-  const ended = await hangUpAtOpenAI(env, id, Math.min(remaining, HANGUP_TIMEOUT_MS));
+  // Time waiting for D1 also consumes the attempt's budget.
+  const timeout = HANGUP_TIMEOUT_MS - Math.ceil(performance.now() - started);
+  if (timeout <= 0) return;
+  const ended = await hangUpAtOpenAI(env, id, timeout);
   await db.prepare(
     "UPDATE calls SET state = ?, hangup_claim_until = 0 WHERE id = ? AND state = 'ending' AND hangup_claim_until = ?",
   ).bind(ended ? "ended" : "ending", id, claimUntil).run();
@@ -83,8 +86,8 @@ async function sweep(env: Cloudflare.Env, now = Date.now()) {
   const week = await weekState(env, now);
   const live = week === "open" ? "(state = 'live' AND paid_until <= ?)" : "state = 'live'";
   const { results } = await database(env).prepare(
-    `SELECT id, state FROM calls WHERE ${live} OR (state = 'ending' AND hangup_claim_until <= ?)`,
-  ).bind(...(week === "open" ? [now] : []), now).all<Pick<Call, "id" | "state">>();
+    `SELECT id, state FROM calls WHERE ${live} OR (state = 'ending' AND hangup_claim_until <= ${D1_NOW_MS})`,
+  ).bind(...(week === "open" ? [now] : [])).all<Pick<Call, "id" | "state">>();
   await Promise.all(results.map(({ id, state }) =>
     state === "ending" ? finishHangup(env, id) : expireCall(env, id, week === "open" ? now : undefined)));
 }
