@@ -30,6 +30,8 @@ const announcer = document.querySelector("#announcer");
 const welcome = document.querySelector("#welcome");
 const stage = document.querySelector(".stage");
 const callViews = document.querySelector("#call-views");
+const callSharing = document.querySelector("#call-sharing");
+const screenshotStatus = document.querySelector("#screenshot-status");
 const captionsToggle = document.querySelector("#captions-toggle");
 const transcriptToggle = document.querySelector("#transcript-toggle");
 const sidebar = document.querySelector("#sidebar");
@@ -132,10 +134,7 @@ export function addTranscript(role, text, { lines, id, append = false, partial =
   return line.parentElement;
 }
 
-/**
- * The camera view a user turn sent, under its text. Camera images stay private: only Share to Library publishes one.
- * `source` is "phone" or "xiao".
- */
+/** Show the image used for this turn. Share to Library publishes these same JPEG bytes. */
 export function addFrameThumb(row, image, source) {
   if (!row || row.querySelector(".turn-frame")) return;
   const frame = document.createElement("div");
@@ -191,6 +190,9 @@ export function renderCallView() {
   stage.dataset.view = view;
   stage.dataset.captions = captionsOn ? "on" : "off";
   callViews.hidden = !live;
+  callSharing.hidden = !live;
+  const screenshotMessage = currentCall?.screenshotMessage || "";
+  if (screenshotStatus.textContent !== screenshotMessage) screenshotStatus.textContent = screenshotMessage;
   captionsToggle.setAttribute("aria-pressed", String(captionsOn));
   transcriptToggle.setAttribute("aria-pressed", String(transcriptOpen));
 }

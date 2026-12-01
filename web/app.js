@@ -11,12 +11,12 @@ import {
   attachments, cancelText, dropAttachments, sendText, setTextStatus, shareWithCall, textRequest, updateSendButton,
 } from "./chat.js";
 import {
-  applySettings, beginTalking, connectCall, endTalking, linkLost, resumeCall, setMuted, startCall, stopCall,
+  applySettings, attachScreenshot, beginTalking, connectCall, endTalking, linkLost, resumeCall, setMuted, startCall, stopCall,
   stopSidekick, suspendCall, warmCall,
 } from "./live/call.js";
 import { connectSettings } from "./settings.js";
 import { connectStage, retakeScreen, setStatus } from "./live/stage.js";
-import { refreshSoundOutputs } from "./live/transport.js";
+import { currentCall, refreshSoundOutputs } from "./live/transport.js";
 
 const callButton = document.querySelector("#call");
 const message = document.querySelector("#message");
@@ -54,6 +54,16 @@ connectUi({
   resetConversation,
 });
 connectCall({ shareWithCall });
+const screenshotInput = document.querySelector("#screenshot-input");
+let screenshotCallSignal = null;
+screenshotInput.addEventListener("click", () => { screenshotCallSignal = currentCall?.abort.signal; });
+screenshotInput.addEventListener("change", () => {
+  if (!screenshotCallSignal || screenshotCallSignal === currentCall?.abort.signal) {
+    attachScreenshot(currentCall, screenshotInput.files[0]);
+  }
+  screenshotInput.value = "";
+  screenshotCallSignal = null;
+});
 connectSettings({ changed: applySettings });
 connectStage({ startCall, stopCall, beginTalking, endTalking, stopSidekick, setMuted });
 

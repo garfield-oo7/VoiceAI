@@ -24,10 +24,12 @@ export class ScreenItem {
   constructor(send) {
     this.send = send;
     this.current = null;
+    this.stop = () => this.clear();
   }
 
-  show(image) {
-    if (this.current?.image === image) return true;
+  show(image, signal) {
+    if (signal?.aborted) return false;
+    if (this.current?.image === image && this.current.signal === signal) return true;
     const id = "screen_" + crypto.randomUUID().replaceAll("-", "").slice(0, 24);
     const sent = this.send({
       type: "conversation.item.create",
@@ -36,16 +38,19 @@ export class ScreenItem {
     });
     if (!sent) return false;
     this.clear();
-    this.current = { id, image };
+    this.current = { id, image, signal };
+    signal?.addEventListener("abort", this.stop, { once: true });
     return true;
   }
 
   clear() {
     if (this.current) this.send({ type: "conversation.item.delete", item_id: this.current.id });
-    this.current = null;
+    this.forget(this.current?.id);
   }
 
   forget(id) {
-    if (id === this.current?.id) this.current = null;
+    if (!this.current || this.current.id !== id) return;
+    this.current.signal?.removeEventListener("abort", this.stop);
+    this.current = null;
   }
 }

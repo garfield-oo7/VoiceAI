@@ -80,7 +80,7 @@
           </div>
         </header>
 
-        <section class="camera-panel" id="camera-panel" aria-label="Camera preview" hidden>
+        <section class="camera-panel" id="camera-panel" aria-label="Camera or screen preview" hidden>
           <div class="viewfinder">
             <video id="phone-camera" autoplay muted playsinline hidden></video>
             <img id="xiao-camera" alt="Camera preview" hidden>
@@ -93,16 +93,17 @@
           </div>
           <div class="camera-controls">
             <fieldset class="source">
-              <legend class="visually-hidden">Camera source</legend>
+              <legend class="visually-hidden">Camera or screen source</legend>
               <label><input type="radio" name="camera" value="phone" checked><span>This device</span></label>
               <label><input type="radio" name="camera" value="xiao"><span>XIAO</span></label>
+              <label class="screen-source" hidden><input type="radio" name="camera" value="screen"><span>Screen</span></label>
             </fieldset>
             <button class="icon flip-camera" id="flip-camera" type="button" title="Flip camera" aria-label="Flip camera">⇄</button>
             <select class="camera-device" id="camera-device" aria-label="Select a camera on this device" hidden>
               <option value="">Default camera</option>
             </select>
           </div>
-          <p class="sharing-note">Camera images stay private. Share one to add it to the <a href="#library">Library</a>.</p>
+          <p class="sharing-note">Preview images stay private. Share one to add it to the <a href="#library">Library</a>.</p>
         </section>
 
         <div class="stage">
@@ -128,6 +129,11 @@
               <p class="status" id="status" data-state="idle" role="status"></p>
               <button class="status-retry" id="retry-call" type="button" hidden>Retry</button>
               <p class="status" id="text-status" data-state="idle" role="status"></p>
+            </div>
+            <div class="call-sharing" id="call-sharing" hidden>
+              <button id="share-screen" type="button" hidden>Share screen</button>
+              <label class="screenshot-picker">Share a screenshot<input class="visually-hidden" id="screenshot-input" type="file" accept="image/*"></label>
+              <span id="screenshot-status" role="status"></span>
             </div>
             <form class="composer" id="composer">
               <ul class="attachments" id="attachments" aria-label="Attachments" hidden></ul>
@@ -205,6 +211,10 @@
         <button class="library-more" id="library-more" type="button" hidden>Load more</button>
       </div>
     </main>
+  </div>
+  <div class="screen-chip" id="screen-chip" hidden>
+    <span id="screen-status" role="status"></span>
+    <button id="stop-screen" type="button" aria-label="Stop sharing your screen">Stop</button>
   </div>
   <dialog class="forget-device" id="forget-device" aria-labelledby="forget-title">
     <form method="dialog">

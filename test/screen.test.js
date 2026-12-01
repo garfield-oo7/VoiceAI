@@ -72,3 +72,19 @@ test("Library accepts screen JPEGs, rejects other formats and unknown sources", 
   assert.equal(parseLibraryUpload({ ...body, image: "data:image/png;base64,AAAA" }).status, 400);
   assert.equal(parseLibraryUpload({ ...body, source: "other" }).status, 400);
 });
+
+test("Stop invalidates queued frames and cannot delete a later screenshot", () => {
+  const events = [];
+  const slot = new ScreenItem(event => events.push(event));
+  const display = new AbortController();
+  slot.show(jpeg, display.signal);
+  display.abort();
+  assert.deepEqual(events[1], { type: "conversation.item.delete", item_id: events[0].item.id });
+  assert.equal(slot.show("late frame", display.signal), false);
+  const anotherDisplay = new AbortController();
+  slot.show(jpeg, anotherDisplay.signal);
+  slot.show("screenshot");
+  anotherDisplay.abort();
+  assert.equal(slot.current.image, "screenshot");
+  assert.equal(events.length, 5);
+});

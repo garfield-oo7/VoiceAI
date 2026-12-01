@@ -79,7 +79,7 @@ button { color: inherit; cursor: pointer; }
 /* Controls a host leaves out (the ChatGPT Site): see auth.js access.hide. */
 [data-hide~="attach"] #attach,
 [data-hide~="create"] .create-link,
-[data-hide~="xiao"] .camera-controls .source,
+[data-hide~="xiao"] .source label:has([value="xiao"]),
 [data-hide~="library"] :is(#library-link, .sharing-note, .share-library) { display: none !important; }
 .sign-out { width: 100%; margin-bottom: .75rem; min-height: 44px; border: 1px solid var(--line); border-radius: .7rem; background: transparent; color: var(--ink); }
 button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
@@ -267,6 +267,15 @@ h1, h2, h3, p { margin: 0; }
 .flip-camera:disabled, .source label:has(input:disabled), .mic:disabled { cursor: default; }
 .flip-camera:disabled, .mic:disabled { opacity: .65; }
 .camera-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+
+#camera-screen:has(#call-sharing[hidden]) .screen-source,
+#camera-panel:not([hidden]) ~ .stage #share-screen { display: none; }
+.call-sharing { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin: 0 0 .4rem; font-size: .8rem; }
+.call-sharing button, .screenshot-picker, .screen-chip button { display: inline-flex; align-items: center; min-height: 36px; padding: .35rem .75rem; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink); font: inherit; cursor: pointer; }
+.screenshot-picker:focus-within { outline: 2px solid var(--mint); outline-offset: 2px; }
+#screenshot-status { color: var(--muted); }
+.screen-chip { position: fixed; z-index: 5; top: max(.45rem, env(safe-area-inset-top)); right: max(.65rem, env(safe-area-inset-right)); max-width: calc(100% - 1.3rem); display: flex; align-items: center; gap: .5rem; padding: .2rem .2rem .2rem .7rem; border: 1px solid var(--focus-line); border-radius: 1.4rem; background: var(--sidebar); color: var(--ink); font-size: .85rem; }
+.screen-chip button { font-weight: 650; }
 
 .camera-device, .sound-picker { min-height: 36px; padding: .32rem .55rem; border: 1px solid var(--line); border-radius: .65rem; background: var(--sidebar); color: var(--ink); font-size: .78rem; }
 .camera-device { max-width: 10rem; border-color: var(--overlay-line); background: var(--overlay); }
