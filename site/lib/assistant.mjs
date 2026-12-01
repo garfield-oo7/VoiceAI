@@ -184,7 +184,7 @@ export function readOutput(output = []) {
  * Answer a question from the live web: { answer, sources: [{ title, url }] }. A failure throws an error with `status`
  * (502) and `openai` ({ status, code }: what OpenAI answered). `send` is the fetch to use (the Site checks its limits in it).
  */
-export async function lookup(query, context, { apiKey, signal, mode = "research", api = OPENAI_API, send = fetch }) {
+export async function lookup(query, context, { apiKey, signal, mode = "research", api = OPENAI_API, send = fetch, onUsage = null }) {
   const { instructions, maxToolCalls, timeoutMs } = MODES[mode];
   const today = new Date().toISOString().slice(0, 10);
   const response = await send(api + "/responses", {
@@ -203,6 +203,10 @@ export async function lookup(query, context, { apiKey, signal, mode = "research"
     signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]),
   });
   const body = await response.json();
+  if (body.usage && onUsage) onUsage({
+    response: body.id, model: body.model, usage: body.usage,
+    searches: body.output?.filter(item => item.type === "web_search_call").length ?? 0,
+  });
   const { text, sources } = readOutput(body.output);
   if (!response.ok || body.status !== "completed" || !text) {
     const code = body.error?.code ?? body.status;

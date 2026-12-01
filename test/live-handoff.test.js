@@ -118,6 +118,7 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   let principal = "owner";
   const offers = [];
   const forecasts = [];
+  const lookups = [];
   globalThis.fetch = async (url, init) => {
     if (String(url).endsWith("api/auth/me")) return Response.json({ kind: principal, liveBeta: principal === "owner", voiceRelay: principal === "visitor" });
     if (String(url).endsWith("session")) {
@@ -129,6 +130,10 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
         return Response.json({ kind: "live", call: "live_test", sdp: "live answer" });
       }
       return Response.json({ value: "mock" });
+    }
+    if (String(url) === "api/lookup") {
+      lookups.push(JSON.parse(init.body));
+      return Response.json({ answer: "Open today", sources: [{ title: "Opening hours", url: "https://example.org/hours" }] });
     }
     if (String(url).startsWith("weather?")) {
       forecasts.push(new URL(url, location.href).searchParams.get("area"));
@@ -171,9 +176,19 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   assert.equal(first.channel.sent[3].type, "response.create");
   backend({ type: "response.created", response: { id: "continue" } });
   backend({ type: "response.completed", response: { id: "continue" } });
+  backend({ type: "response.created", response: { id: "lookup" } });
+  backend({ type: "response.output_item.done", response_id: "lookup",
+    item: { type: "function_call", name: "lookup_current_info", call_id: "hours", arguments: '{"query":"Market hours"}' } });
+  backend({ type: "response.completed", response: { id: "lookup" } });
+  await until(() => first.channel.sent.length === 6);
+  assert.deepEqual(lookups, [{ query: "Market hours" }]);
+  assert.deepEqual(JSON.parse(first.channel.sent[4].item.output), { answer: "Open today", sources: ["Opening hours"] });
+  backend({ type: "response.created", response: { id: "answer" } });
+  backend({ type: "response.completed", response: { id: "answer" } });
   first.event({ type: "session.input_transcript.delta", delta: "I'm in Bedok.", start_ms: 0 });
   active.live.sample({ mic: 0, remote: 0.1, audible: true });
   first.event({ type: "session.output_transcript.delta", delta: "Got it.", start_ms: 1 });
+  assert.equal(active.conversation.turns.at(-1).sources[0].url, "https://example.org/hours");
   call.setMuted(true);
   element('input[name="camera"]:checked').value = "phone";
   camera.startCamera();

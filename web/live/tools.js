@@ -122,8 +122,9 @@ export function runLiveTool(call, task, item) {
       !(item.name === "create_book" && call.liveBook && call.liveBook === call.conversation.book?.id)) {
     return { error: "Unknown tool" };
   }
-  if (item.name === "create_book" && !call.interview.confirmed) {
-    return { error: "Speak the book summary and wait for the user's confirmation first." };
+  if (item.name === "create_book") {
+    if (!call.interview.confirmed) return { error: "Speak the book summary and wait for the user's confirmation first." };
+    call.interview.confirmed = false;
   }
   return runTool(call, task, item);
 }

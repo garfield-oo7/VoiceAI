@@ -1158,7 +1158,15 @@ async function connect(call, { fresh = false } = {}) {
     beforeLiveOffer: async () => {
       await attached;
       if (wantedOptions(call).model !== LIVE_MODEL) throw Object.assign(new Error("Voice settings changed"), { retarget: true });
-      const history = replayTurns(call).map(({ role, text }) => ({ role, text: text.slice(0, 4000) }));
+      // Bound the browser JSON too: twenty long Unicode rows can exceed Express's body limit.
+      let remaining = 8000;
+      const history = [];
+      for (const turn of replayTurns(call).reverse()) {
+        if (!remaining) break;
+        const text = turn.text.slice(0, Math.min(4000, remaining));
+        remaining -= text.length;
+        history.unshift({ role: turn.role, text });
+      }
       return { history, greeting: !call.wasLive && !history.length && !call.pendingText.length, bookId: call.liveBook };
     },
     onMessage: data => live ? receiveLive(call, live, data) : receive(call, data),
@@ -1321,7 +1329,8 @@ function setupLive(call) {
 function settleLiveCaptions(call, live, final = false) {
   for (const groups of Object.values(live.groups)) for (const g of groups) {
     if (!g.published || g.settled || (!final && performance.now() - g.received < 1000)) continue;
-    addTranscript(g.role, g.published, { lines: call.lines, id: g.id, sources: g.sources });
+    addTranscript(g.role, g.published, { lines: call.lines, id: g.id, sources: g.shownSources ? undefined : g.sources });
+    if (g.sources) g.shownSources = true;
     g.settled = true;
   }
 }

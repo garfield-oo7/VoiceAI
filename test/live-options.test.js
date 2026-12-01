@@ -45,3 +45,13 @@ test("only an opted-in owner can post an SDP offer and only the SDP and session 
   });
   assert.equal(requests, 1);
 });
+
+test("voice lookup reports billable Luna usage and the hosted search count once", async () => {
+  const { lookup } = await import("../site/lib/assistant.mjs");
+  const metered = [];
+  const result = await lookup("Opening hours", "", { apiKey: "fixture", mode: "voice", onUsage: usage => metered.push(usage),
+    send: async () => Response.json({ id: "r", model: "gpt-6-luna", status: "completed", usage: { input_tokens: 23 },
+      output: [{ type: "web_search_call" }, { type: "message", content: [{ type: "output_text", text: "Open." }] }] }) });
+  assert.equal(result.answer, "Open.");
+  assert.deepEqual(metered, [{ response: "r", model: "gpt-6-luna", usage: { input_tokens: 23 }, searches: 1 }]);
+});

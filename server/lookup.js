@@ -6,7 +6,10 @@ import { LOOKUP_CONTEXT_LENGTH, LOOKUP_QUERY_LENGTH, lookup as lookupWeb } from 
 export async function lookup(query, context, { env, signal, mode = "research" }) {
   const apiKey = env.OPENAI_API_KEY?.trim();
   if (!apiKey) throw Object.assign(new Error("OPENAI_API_KEY not set"), { status: 503 });
-  return lookupWeb(query, context, { apiKey, signal: AbortSignal.any([signal, env.signal].filter(Boolean)), mode });
+  return lookupWeb(query, context, {
+    apiKey, signal: AbortSignal.any([signal, env.signal].filter(Boolean)), mode,
+    onUsage: mode === "voice" ? usage => console.debug("Voice web lookup usage", usage) : undefined,
+  });
 }
 
 const router = Router();
