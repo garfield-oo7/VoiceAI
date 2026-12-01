@@ -1,4 +1,4 @@
-import { api } from "../auth.js";
+import { access, api } from "../auth.js";
 import { API, CHAT_TURNS, demo, stopTracks } from "../shared.js";
 import { camera, captureFrame, flashShutter } from "../camera.js";
 import { renderVoicePill, selectedOptions } from "../settings.js";
@@ -611,10 +611,14 @@ function handleEvent(call, event) {
       }
       break;
     case EVENT.sessionCreated:
-      adopt(call, { voice: event.session.audio?.output?.voice ?? call.options.voice, model: event.session.model ?? call.options.model });
+      // On the Site the call's settings arrive in its first session.updated; session.created still shows the defaults.
+      if (!access.voiceRelay) adoptSession(call, event.session);
       break;
     case EVENT.sessionUpdated:
-      if (!call.updating?.sent) break;
+      if (!call.updating?.sent) {
+        if (access.voiceRelay) adoptSession(call, event.session);
+        break;
+      }
       adopt(call, call.updating.options);
       call.updating = null;
       reconcileSettings(call);
@@ -894,6 +898,11 @@ async function connect(call, { fresh = false } = {}) {
   // Files that finished uploading while the call was away go to it now.
   hooks.shareWithCall(call.conversation);
   step(call);
+}
+
+/** Record the voice and model a session reports as the call's own. */
+function adoptSession(call, session) {
+  adopt(call, { voice: session.audio?.output?.voice ?? call.options.voice, model: session.model ?? call.options.model });
 }
 
 function receive(call, data) {

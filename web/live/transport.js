@@ -204,6 +204,14 @@ function takeSession(options, signal) {
   return entry.session.catch(() => mintSession(options, signal));
 }
 
+function isSessionUpdated(data) {
+  try {
+    return JSON.parse(data).type === EVENT.sessionUpdated;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Open a Realtime session on a new peer for `call`, on the session minted ahead unless `fresh`. On the Site
  * (`access.voiceRelay`) the offer goes to /session instead, which opens the call and answers with its SDP answer, its
@@ -224,21 +232,31 @@ export async function openPeer(call, { options, signal, onMessage, onTrack, onLo
   const current = () => currentCall === call && call.peer === peer;
   let open = false;
   let lost = false;
+  // On the Site the call's settings are applied just after the channel opens (session.updated): nothing goes before.
+  let configured = !access.voiceRelay;
+  let ready = () => {};
   peer.ontrack = (event) => {
     if (current()) onTrack(event);
   };
   channel.onmessage = ({ data }) => {
+    if (!configured && isSessionUpdated(data)) {
+      configured = true;
+      ready();
+    }
     if (current()) onMessage(data);
   };
   const opened = new Promise((resolve, reject) => {
     const fail = (reason) => {
-      if (!open) reject(plain("The voice connection failed. Tap Retry."));
+      if (!open || !configured) reject(plain("The voice connection failed. Tap Retry."));
       // Reported until the call acts on it: a loss while it is not live yet (the mic prompt is up) is not latched.
       else if (!lost && current()) lost = onLost(reason) !== false;
     };
+    ready = () => {
+      if (open && configured) resolve();
+    };
     channel.onopen = () => {
       open = true;
-      resolve();
+      ready();
     };
     channel.onclose = () => fail("channel closed");
     channel.onerror = () => fail("channel error");
