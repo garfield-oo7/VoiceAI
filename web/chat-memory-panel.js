@@ -14,6 +14,10 @@ export function setupMemoryPanel() {
     <button id="include-earlier-chats" type="button" hidden>Include chats from before memory was available</button>
     <ul aria-label="Remembered facts"></ul>
     <p role="status"></p>
+    <form id="exclude-memory-chat">
+      <label>Exclude a source chat <select required aria-label="Source chat"></select></label>
+      <button>Exclude</button>
+    </form>
     <p>Editing or forgetting a fact excludes all chat excerpts up to that moment, including repeated mentions. Other saved facts stay available. You can still read your transcripts in History.</p>
     <button id="clear-chat-memory" type="button">Forget everything</button>
   </dialog>`);
@@ -23,6 +27,14 @@ export function setupMemoryPanel() {
   const toggle = panel.querySelector("input[type=checkbox]");
   const include = panel.querySelector("#include-earlier-chats");
   const status = panel.querySelector("[role=status]");
+  const exclude = panel.querySelector("#exclude-memory-chat");
+  const sourceChat = exclude.querySelector("select");
+  exclude.addEventListener("submit", event => {
+    event.preventDefault();
+    if (sourceChat.value && confirm("Exclude this chat and its saved facts from memory? Its transcript will stay in History.")) {
+      void change("exclude", sourceChat.value);
+    }
+  });
   open.addEventListener("click", () => {
     render();
     panel.showModal();
@@ -47,6 +59,10 @@ export function setupMemoryPanel() {
   function render() {
     toggle.checked = chatMemory.enabled;
     include.hidden = !earlierMemoryTurns().length;
+    const chats = chatMemory.sourceChats();
+    exclude.hidden = !chats.length;
+    sourceChat.replaceChildren(new Option("Choose a chat", ""), ...chats.map(chat =>
+      new Option(chat.title || new Date(chat.startedAt).toLocaleDateString(), chat.id)));
     const facts = chatMemory.facts();
     status.textContent = facts.length ? "" : "No saved facts yet.";
     list.replaceChildren(...facts.map(fact => {

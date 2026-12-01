@@ -125,6 +125,10 @@ export async function openChatMemory({ storage, locks, history, extract, changed
       const cutoff = read()?.cutoff || 0;
       return cutoff ? turns.filter(turn => turn.at > cutoff) : turns;
     },
+    sourceChats() {
+      const state = read();
+      return state ? history().filter(chat => !state.excluded.includes(chat.id) && chat.turns.some(turn => turn.memoryId)) : [];
+    },
     lostSource(ids) {
       if (!ids?.size) return false;
       const state = read();

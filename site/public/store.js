@@ -149,6 +149,12 @@ function scheduleMemory(delay = 15000) {
   }, delay);
 }
 
+function checkpointTurn(turn) {
+  if (turn?.memoryId && !turn.provisional) {
+    scheduleMemory(/^(?:please\s+)?remember\s+(?:this|that)\b/i.test(turn.text) ? 0 : 15000);
+  }
+}
+
 export let sessions = [];
 export let activeConversation = null;
 /**
@@ -414,7 +420,7 @@ export function amendTurn(session, turn, text, { finalized = false } = {}) {
   if (!session.title) session.title = session.turns.find(({ role }) => role === "user")?.text.slice(0, 40) ?? "";
   if (!session.turns.length) sessions = sessions.filter((item) => item !== session);
   saveHistory();
-  if (turn.memoryId && finalized) scheduleMemory();
+  if (finalized) checkpointTurn(turn);
 }
 
 export function recordTurn(session, role, text, { sources, attachments: shared, book, confirm, before, provisional, generated } = {}) {
@@ -434,6 +440,6 @@ export function recordTurn(session, role, text, { sources, attachments: shared, 
   else session.turns.splice(next, 0, turn);
   if (!session.title && role === "user") session.title = turn.text.slice(0, 40);
   saveHistory();
-  if (turn.memoryId && !provisional) scheduleMemory();
+  checkpointTurn(turn);
   return turn;
 }

@@ -50,3 +50,50 @@ test("each voice connection sends private facts before replay and the first repl
   assert.ok(steps.every((offset, i) => offset >= 0 && (!i || steps[i - 1] < offset)));
   assert.equal(source.match(/type: EVENT\.createResponse\b/g)?.length, 1);
 });
+
+test("the owner store recalls finalized text and speech between separate chats and skips paused or generated turns", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const makeStorage = () => {
+    const items = new Map();
+    return { getItem: k => items.get(k) ?? null, setItem: (k, v) => items.set(k, v), removeItem: k => items.delete(k) };
+  };
+  globalThis.localStorage = makeStorage();
+  globalThis.sessionStorage = makeStorage();
+  globalThis.document = { title: "Sidekick" };
+  globalThis.location = new URL("https://example.test/");
+  globalThis.addEventListener = () => {};
+  globalThis.indexedDB = { open: () => ({}) };
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: {
+    request: async (...args) => args.at(-1)({}),
+  } } });
+  const fetches = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.equal(_url, "/api/chat-memory/extract");
+    const { turns } = JSON.parse(init.body);
+    assert.deepEqual(turns.map(turn => turn.text), ["My daughter is called Mia.", "My dog is Spot."]);
+    return Response.json({ facts: turns.map(({ id, text }) => ({ key: id, text, quote: text, source: id })) });
+  });
+  const store = await import("../web/store.js");
+  store.connectStore({ kind: "owner", renderHistory() {}, renderMemories() {} });
+  await store.connectChatMemory({ changed() {} });
+  const first = store.openConversation();
+  const speech = store.recordTurn(first, "user", "My daughter is called Me", { provisional: true });
+  assert.deepEqual(store.chatMemory.context("another", "daughter").excerpts, []);
+  store.amendTurn(first, speech, "My daughter is called Mia.", { finalized: true });
+  store.recordTurn(first, "user", "My dog is Spot.");
+  store.recordTurn(first, "user", "Attached photo", { generated: true });
+  store.recordTurn(first, "assistant", "Maybe your daughter is Leah.");
+  store.closeConversation();
+  const second = store.openConversation();
+  assert.notEqual(first.id, second.id);
+  assert.deepEqual(store.chatMemory.context(second.id, "my daughter").excerpts.map(row => row.text), ["My daughter is called Mia."]);
+  assert.equal(fetches.mock.callCount(), 0);
+  await store.chatMemory.checkpoint();
+  assert.equal(fetches.mock.callCount(), 1);
+  assert.equal(store.chatMemory.facts().length, 2);
+  await store.chatMemory.change("toggle", null, false);
+  store.recordTurn(second, "user", "Remember that my fish is Nemo.");
+  await store.chatMemory.change("toggle", null, true);
+  await store.chatMemory.checkpoint();
+  assert.equal(fetches.mock.callCount(), 1);
+  assert.deepEqual(store.chatMemory.context("new", "fish").excerpts, []);
+});
