@@ -333,10 +333,12 @@ export function applySettings() {
 /**
  * Bring the session to the options selected now. It runs on a change, when a session opens (a change made while
  * connecting) and after each update is acknowledged (a change made while one was in flight), so the last choice wins.
+ * A voice, model or mode change is measured against what the session was asked for (`call.asked`), not what it runs:
+ * a server that falls back (Fast to Best) is not a change, and the call stays on what it got, which the pill shows.
  */
 function reconcileSettings(call) {
   const wanted = selectedOptions();
-  call.relinkWanted = RELINK_OPTIONS.some((key) => wanted[key] !== call.options[key]);
+  call.relinkWanted = RELINK_OPTIONS.some((key) => wanted[key] !== call.asked[key]);
   if (call.relinkWanted || call.link !== "live" || call.updating) return;
   if (UPDATE_OPTIONS.some((key) => wanted[key] !== call.options[key])) void updateSession(call, wanted);
 }
@@ -786,7 +788,9 @@ export async function startCall() {
     attempt: new AbortController(),
     wasLive: false,
     conversation: openConversation(),
-    options,
+    /** The options the session was asked for; `options` are what it runs with (the server may fall back). */
+    asked: options,
+    options: { ...options },
     link: "connecting",
     mic: { ptt: options.pushToTalk, held: false, heldAt: 0, userMuted: false, echoGuard: false, guardedItems: new Set() },
     micStream: null,
@@ -1022,7 +1026,8 @@ function unlink(call, { lost = false, suspend = false } = {}) {
 
 /** The next session runs with the options selected now; it runs before each try, so a change made meanwhile wins. */
 function takeOptions(call) {
-  call.options = selectedOptions();
+  call.asked = selectedOptions();
+  call.options = { ...call.asked };
   call.mic.ptt = call.options.pushToTalk;
   if (call.mic.ptt) call.mic.userMuted = false;
   call.pace = { msPerWeight: 48 / call.options.speed, msPerToken: SPEECH_MS_PER_TOKEN / call.options.speed };
