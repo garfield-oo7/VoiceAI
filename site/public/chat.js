@@ -4,7 +4,7 @@ import { camera, captureFrame, flashShutter } from "./camera.js";
 import { selectedLanguage } from "./settings.js";
 import { addMemory, openConversation, recordTurn, saveHistory } from "./store.js";
 import { addFrameThumb, addTranscript, clearAnswerChips } from "./ui.js";
-import { queueTurn, sendInterview, sendTyped, sendVoiceContext } from "./live/call.js";
+import { queueTurn, sendInterview, sendTyped, sendVoiceContext, stirCall } from "./live/call.js";
 import { currentCall } from "./live/transport.js";
 
 const LOOK_MESSAGE_LENGTH = 2000;
@@ -356,6 +356,7 @@ export async function sendText(text) {
 }
 
 message.addEventListener("input", updateSendButton);
+message.addEventListener("input", stirCall);
 message.addEventListener("keydown", (event) => {
   if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
   if (matchMedia("(pointer: coarse)").matches) return;

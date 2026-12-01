@@ -119,8 +119,8 @@ export function plain(message, { final = false } = {}) {
 }
 
 /**
- * Why voice is over for this page, from a server that said so and asked not to retry (a daily limit, or Sidekick
- * closed or paused), or null. While it is set, no session is minted ahead.
+ * Why voice is over for this page, from a server that said so and asked not to retry (Sidekick closed or paused, or
+ * signed out), or null. While it is set, no session is minted ahead.
  */
 export let voiceRefused = null;
 export function refuseVoice(message) {
@@ -220,7 +220,7 @@ function settingsArrived(data) {
 /**
  * Open a Realtime session on a new peer for `call`, on the session minted ahead unless `fresh`. On the Site
  * (`access.voiceRelay`) the offer goes to /session instead, which opens the call and answers with its SDP answer, its
- * id and how long it is paid for; `onPaid` gets those as soon as they arrive, before the call is live. The session and the
+ * id and how long it runs without a report; `onPaid` gets those as soon as they arrive, before the call is live. The session and the
  * offer start together, and the peer offers an audio sender with no track yet: the mic joins it by replaceTrack
  * whenever the caller has one, so a permission prompt never holds up the connection. `call.peer`, `call.channel` and `call.sender` are set at once, so stopping the call
  * closes them. Resolves when the data channel opens; rejects (plain words via plainError) on any failure before that.
