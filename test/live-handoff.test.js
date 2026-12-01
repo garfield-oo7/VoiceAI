@@ -212,6 +212,17 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   assert.deepEqual(offers.at(-1).history.map(r => r.text), items.map(e => e.item.content[0].text));
   assert.equal(offers.at(-1).greeting, false);
   assert.deepEqual(peers.at(-1).channel.sent.map(e => e.type), ["session.input_audio.mute"]);
+  const suspended = peers.at(-1);
+  call.suspendCall();
+  assert.equal(suspended.channel.sent.at(-1).type, "session.close");
+  assert.equal(suspended.mic.readyState, "ended");
+  assert.equal(suspended.channel.readyState, "open");
+  call.resumeCall();
+  await until(() => active.link === "live");
+  suspended.event({ type: "session.closed", reason: "close_requested" });
+  await until(() => suspended.connectionState === "closed");
+  assert.equal(active.peer, peers.at(-1));
+  assert.equal(active.peer.connectionState, "connected");
   call.stopCall();
   peers.at(-1).event({ type: "session.closed" });
   await until(() => peers.at(-1).connectionState === "closed");
