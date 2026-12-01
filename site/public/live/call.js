@@ -832,7 +832,7 @@ function meter(call, attempt, { call: id, paidSeconds }) {
       });
       const body = await response.json().catch(() => ({}));
       if (!current()) return;
-      if (response.ok && body.paidSeconds > 0) {
+      if (response.ok && Number.isFinite(body.paidSeconds) && body.paidSeconds >= 0) {
         keptFor(body.paidSeconds);
         return nextReport(body.paidSeconds);
       }

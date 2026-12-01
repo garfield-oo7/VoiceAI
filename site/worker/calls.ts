@@ -1,7 +1,5 @@
-// The Site's voice calls. The worker opens each Realtime call itself (the page sends its SDP offer and gets back only
-// the answer, never a credential) and records it in D1 with the time it may run until. Each time its page reports in,
-// that time moves to a minute from then; once it passes (the tab closed or crashed), the week closes, or the page ends
-// the call, the worker hangs it up. verdict() is the one rule for what happens to a call; everything here acts on it.
+// The Site records each OpenAI call in D1. A live lease can renew until OPEN_UNTIL.
+// An ending call stays eligible for cleanup until OpenAI confirms the hangup.
 import { database, singaporeDay, weekState, type WeekState } from "./open-week";
 import { apiKey, openai } from "./openai";
 
@@ -85,7 +83,7 @@ export async function admitCall(
 ): Promise<{ ok: true; call: Call; sdp: string } | { ok: false; failure: Created }> {
   const created = await create();
   if (!created.ok) return { ok: false, failure: created };
-  const call: Call = { id: created.id, user, day: singaporeDay(), paidUntil: Date.now() + LEASE_MS, state: "live" };
+  const call: Call = { id: created.id, user, day: singaporeDay(), paidUntil: Math.min(Date.now() + LEASE_MS, Date.parse(env.OPEN_UNTIL ?? "")), state: "live" };
   try {
     await database(env).prepare("INSERT INTO calls (id, user, day, paid_until, state) VALUES (?, ?, ?, ?, 'live')")
       .bind(call.id, call.user, call.day, call.paidUntil).run();
@@ -124,10 +122,11 @@ export async function reportIn(env: Cloudflare.Env, user: string, id: unknown) {
     await expireCall(env, call.id, week === "open" ? now : undefined);
     return callOver();
   }
-  const paidUntil = Math.max(call.paidUntil, now + LEASE_MS);
-  const renewed = await db.prepare("UPDATE calls SET paid_until = MAX(paid_until, ?) WHERE id = ? AND state = 'live'")
-    .bind(paidUntil, call.id).run();
-  return renewed.meta.changes ? untilAnswer({ ...call, paidUntil }, now) : callOver();
+  const closesAt = Date.parse(env.OPEN_UNTIL ?? "");
+  const paidUntil = Math.min(Math.max(call.paidUntil, now + LEASE_MS), closesAt);
+  const renewed = await db.prepare("UPDATE calls SET paid_until = MIN(MAX(paid_until, ?), ?) WHERE id = ? AND state = 'live'")
+    .bind(paidUntil, closesAt, call.id).run();
+  return renewed.meta.changes ? untilAnswer({ ...call, paidUntil }, Date.now()) : callOver();
 }
 
 /** The page ended its call (End, a minute of quiet, the tab closing): hang it up now if it is this user's and live. */

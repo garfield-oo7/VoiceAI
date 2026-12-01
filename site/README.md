@@ -4,6 +4,14 @@ A clean full-stack starter running on [vinext](https://github.com/cloudflare/vin
 
 Set the hosted Site’s `OPEN_UNTIL` to `2026-12-13T00:00:00+08:00` to keep Sidekick open through 11:59 PM Singapore time on 12 December 2026.
 
+## Voice call expiry
+
+The page ends a call after 60 seconds of standby. The worker caps each 60-second lease at `OPEN_UNTIL`. Each request sweeps expired leases and retries pending hangups. If all traffic stops, the worker can first hang up an abandoned call when another request arrives.
+
+This Sites build publishes a fetch handler and declares D1 and R2 bindings. Its hosting manifest has no documented Cron Trigger or Durable Object alarm binding. A request can continue for up to 30 seconds after its response through `waitUntil`. [Cloudflare execution limits](https://developers.cloudflare.com/workers/platform/limits/)
+
+Realtime sets a 60-minute maximum session length. The call creation endpoint exposes no shorter session lifetime. Its `idle_timeout_ms` triggers a model response. [Realtime session lifecycle](https://developers.openai.com/api/docs/guides/realtime-conversations) · [Create call reference](https://developers.openai.com/api/reference/resources/realtime/subresources/calls/methods/create)
+
 ## Prerequisites
 
 - Node.js `>=22.13.0`

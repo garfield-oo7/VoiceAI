@@ -160,6 +160,7 @@ export async function startSession(request: Request, env: Cloudflare.Env, user: 
     if (admitted.ok) {
       const { call, sdp } = admitted;
       const paidSeconds = Math.floor((call.paidUntil - Date.now()) / 1000);
+      if (call.paidUntil <= Date.now()) return refusal("ended");
       return Response.json({ sdp, call: call.id, paidSeconds }, { headers: noStore });
     }
     const failure = admitted.failure as Extract<Created, { ok: false }>;
