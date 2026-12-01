@@ -294,9 +294,9 @@ function maybeRespond(call) {
 }
 
 /** Nothing is being said, heard or answered: a reconnect here loses nothing. */
-function quiet(call) {
+function quiet(call, { pendingSpeech = false } = {}) {
   return !unfinished(call.turn) && !call.queue.length && !call.response && !call.output &&
-    !call.heard && !call.mic.held;
+    (pendingSpeech || !call.heard) && !call.mic.held;
 }
 
 function atBoundary(call) {
@@ -325,12 +325,20 @@ function show(call) {
 function watchStandby(call, { stirred = false } = {}) {
   const seconds = access.idleEndSeconds;
   if (!seconds) return;
-  const standing = currentCall === call && (call.link === "live" || call.settingsReconnect) && quiet(call);
+  const eligible = currentCall === call && (call.link === "live" || call.settingsReconnect);
+  const standing = eligible && quiet(call);
   if (standing && call.standbyTimer && !stirred) return;
   clearTimeout(call.standbyTimer);
-  call.standbyTimer = standing ? setTimeout(() => {
+  call.standbyTimer = null;
+  if (stirred || !eligible || !quiet(call, { pendingSpeech: true })) call.standbyDeadline = null;
+  // A candidate holds the timer until we know whether the sound was speech.
+  // Dropping it resumes the old deadline. An accepted turn clears it as activity.
+  if (!standing) return;
+  const now = performance.now();
+  call.standbyDeadline ??= now + seconds * 1000;
+  call.standbyTimer = setTimeout(() => {
     if (currentCall === call && quiet(call)) stopCall(QUIET_ENDED);
-  }, seconds * 1000) : null;
+  }, Math.max(0, call.standbyDeadline - now));
 }
 
 /** Typing in the composer during a call is activity: the standby count starts again. */
