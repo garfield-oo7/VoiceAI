@@ -65,7 +65,7 @@ test("the owner store recalls finalized text and speech between separate chats a
   globalThis.addEventListener = () => {};
   globalThis.indexedDB = { open: () => ({}) };
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: {
-    request: async (...args) => args.at(-1)({}),
+    request: async (...args) => { await Promise.resolve(); return args.at(-1)({}); },
   } } });
   const fetches = t.mock.method(globalThis, "fetch", async (_url, init) => {
     assert.equal(_url, "/api/chat-memory/extract");
@@ -75,7 +75,8 @@ test("the owner store recalls finalized text and speech between separate chats a
   });
   const store = await import("../web/store.js");
   store.connectStore({ kind: "owner", renderHistory() {}, renderMemories() {} });
-  await store.connectChatMemory({ changed() {} });
+  const revisions = [];
+  await store.connectChatMemory({ changed() { revisions.push(store.chatMemory.revision); } });
   const first = store.openConversation();
   const speech = store.recordTurn(first, "user", "My daughter is called Me", { provisional: true });
   assert.deepEqual(store.chatMemory.context("another", "daughter").excerpts, []);
@@ -97,4 +98,8 @@ test("the owner store recalls finalized text and speech between separate chats a
   await store.chatMemory.checkpoint();
   assert.equal(fetches.mock.callCount(), 1);
   assert.deepEqual(store.chatMemory.context("new", "fish").excerpts, []);
+  revisions.length = 0;
+  const revision = store.chatMemory.revision;
+  await store.removeSession(first);
+  assert.deepEqual(revisions, [revision + 1]);
 });

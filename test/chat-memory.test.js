@@ -84,6 +84,18 @@ test("excluding a source keeps its quoted answer in History but out of replay in
   assert.deepEqual(otherTab.context("current", "dog").excerpts.map(row => row.text), ["My dog is Spot."]);
 });
 
+test("exclusion cuts replay in the source and its consumers while independent chats keep their own turns", async () => {
+  const { memory, chats } = await fixture();
+  const own = [{ role: "user", text: "Three eggs", at: 2 },
+    { role: "assistant", text: "For the recipe.", at: 3, memorySources: [] }];
+  const quoted = [{ role: "assistant", text: "Mia", at: 3, memorySources: ["a"] }];
+  await memory.change("toggle", null, false);
+  await memory.change("exclude", "a");
+  assert.deepEqual(memory.replay(own, "recipe"), own);
+  assert.deepEqual(memory.replay(chats[0].turns, "a"), []);
+  assert.deepEqual(memory.replay(quoted, "consumer"), []);
+});
+
 test("opening older memory with an exclusion establishes its missing replay cutoff once", async () => {
   const { options } = await fixture();
   const key = "sidekick.chatMemory";
