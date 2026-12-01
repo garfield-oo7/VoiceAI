@@ -1,4 +1,5 @@
-import { cuesEnabled } from "../settings.js";
+import { ariaKey, bindVoiceKeys, keyLabel } from "./shortcuts.js";
+import { cuesEnabled, voiceShortcuts } from "../settings.js";
 import { renderCallView } from "../ui.js";
 import { audioUnlock, currentCall, playSpeaker } from "./transport.js";
 
@@ -13,6 +14,7 @@ const retryButton = document.querySelector("#retry-call");
 const hooks = {};
 export function connectStage({ startCall, stopCall, beginTalking, endTalking, stopSidekick, setMuted }) {
   Object.assign(hooks, { startCall, stopCall, beginTalking, endTalking, stopSidekick, setMuted });
+  attachVoiceKeys(window);
 }
 
 const LABELS = {
@@ -33,7 +35,7 @@ export function voiceState(call) {
   if (!call) return "idle";
   if (call.link !== "live") return call.link;
   const { turn, mic } = call;
-  if (call.heard || (turn?.origin === "ptt" && mic.held)) return "hearing";
+  if (call.heard || mic.held) return "hearing";
   if (call.output?.playing) return "speaking";
   if (turn?.phase === "searching") return "searching";
   if (turn?.phase === "settling" || turn?.phase === "thinking") return "thinking";
@@ -48,15 +50,20 @@ function setLabel(button, label) {
 
 /**
  * The only writer of the voice state, the status line and the call controls. #call starts a call, then is Mute
- * (hands-free) or hold to talk (push to talk); End ends it; the orb's label names what a tap on it does.
+ * (hands-free) or the talk control (push to talk); End ends it; the orb's label names what a tap on it does.
  */
 export function render(call) {
   const state = voiceState(call);
   holdScreen(call);
   const idle = state === "idle" || state === "ended";
   const ptt = Boolean(call?.mic.ptt);
-  const listening = ptt ? (finePointer.matches ? "Hold Space to talk" : "Hold to talk") : "Listening";
-  const label = state === "listening" ? listening : LABELS[state];
+  const tap = voiceShortcuts.mode === "tap";
+  const verb = tap ? "Tap" : "Hold";
+  const purpose = tap && call?.mic.held ? "to send" : "to talk";
+  const gesture = verb + " " + purpose;
+  const hint = finePointer.matches ? verb + " " + keyLabel(voiceShortcuts.talk) + " " + purpose : gesture;
+  const showHint = ptt && (state === "listening" || (state === "hearing" && tap && call.mic.held));
+  const label = showHint ? hint : state === "listening" ? "Listening" : LABELS[state];
   const message = idle ? notice.message : call.notice ?? label;
   cameraScreen.dataset.voiceState = state;
   if (state !== "searching") {
@@ -81,12 +88,14 @@ export function render(call) {
   callButton.classList.toggle("recording", Boolean(call?.mic.held));
   if (call && !ptt) callButton.setAttribute("aria-pressed", String(muted));
   else callButton.removeAttribute("aria-pressed");
-  if (call) callButton.setAttribute("aria-keyshortcuts", ptt ? "Space" : "M");
+  if (call) callButton.setAttribute("aria-keyshortcuts", ariaKey(ptt ? voiceShortcuts.talk : voiceShortcuts.mute));
   else callButton.removeAttribute("aria-keyshortcuts");
-  setLabel(callButton, !call ? "Start voice" : ptt ? "Hold to talk" : muted ? "Unmute microphone" : "Mute microphone");
+  setLabel(callButton, !call ? "Start voice" : ptt ? gesture : muted ? "Unmute microphone" : "Mute microphone");
   stopVoiceButton.hidden = !call;
   if (!voiceOrb) return;
-  const action = !call ? "Start voice" : ptt ? "Hold to talk" : STOPPABLE.has(state) ? "Stop Sidekick" : null;
+  const action = !call ? "Start voice" : ptt ? gesture : STOPPABLE.has(state) ? "Stop Sidekick" : null;
+  if (ptt) voiceOrb.setAttribute("aria-keyshortcuts", ariaKey(voiceShortcuts.talk));
+  else voiceOrb.removeAttribute("aria-keyshortcuts");
   setLabel(voiceOrb, action ?? label);
   if (action) voiceOrb.removeAttribute("aria-disabled");
   else voiceOrb.setAttribute("aria-disabled", "true");
@@ -229,60 +238,47 @@ export function stopLevels() {
   voiceOrb?.style.setProperty("--level", "0");
 }
 
-callButton.addEventListener("click", () => {
-  if (!currentCall) void hooks.startCall();
-  else if (!currentCall.mic.ptt) hooks.setMuted(!currentCall.mic.userMuted);
+/** The floating orb can attach to its own window and call the returned function when it closes. */
+export function attachVoiceKeys(win) {
+  return bindVoiceKeys(win, { getCall: () => currentCall, preferences: () => voiceShortcuts, ...hooks });
+}
+
+function attachTalkButton(button, handsFreeAction) {
+  let held = null;
+  button.addEventListener("click", () => {
+    if (!currentCall) void hooks.startCall();
+    else if (!currentCall.mic.ptt) handsFreeAction();
+    else if (voiceShortcuts.mode === "tap") {
+      if (currentCall.mic.held) hooks.endTalking(true);
+      else hooks.beginTalking();
+    }
+  });
+  button.addEventListener("pointerdown", event => {
+    if (voiceShortcuts.mode !== "hold" || event.button !== 0 || !event.isPrimary || !hooks.beginTalking()) return;
+    held = { id: event.pointerId, turn: currentCall.turn };
+    button.setPointerCapture(event.pointerId);
+  });
+  function release(event, send) {
+    if (held?.id !== event.pointerId) return;
+    const { turn } = held;
+    held = null;
+    if (currentCall?.turn === turn) hooks.endTalking(send);
+  }
+  button.addEventListener("pointerup", event => {
+    const hit = button.ownerDocument.elementFromPoint(event.clientX, event.clientY);
+    release(event, button.contains(hit));
+  });
+  button.addEventListener("lostpointercapture", event => release(event, false));
+}
+
+attachTalkButton(callButton, () => hooks.setMuted(!currentCall.mic.userMuted));
+if (voiceOrb) attachTalkButton(voiceOrb, () => {
+  if (STOPPABLE.has(voiceState(currentCall))) hooks.stopSidekick();
 });
 stopVoiceButton.addEventListener("click", () => hooks.stopCall());
 retryButton.addEventListener("click", () => {
   if (!currentCall) void hooks.startCall();
 });
-
-callButton.addEventListener("pointerdown", (event) => {
-  if (event.button === 0 && event.isPrimary && hooks.beginTalking()) callButton.setPointerCapture(event.pointerId);
-});
-callButton.addEventListener("pointerup", (event) => {
-  if (callButton.hasPointerCapture(event.pointerId)) hooks.endTalking(true);
-});
-callButton.addEventListener("lostpointercapture", () => hooks.endTalking(false));
-
-/** Space holds to talk anywhere but where it types, follows a link or presses another button; M mutes (hands-free). */
-const TYPING = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
-const SPACE_OWNERS = `${TYPING}, a[href], summary, button:not(#call, #voice-orb), [role='button']`;
-let spaceHeld = false;
-document.addEventListener("keydown", (event) => {
-  const call = currentCall;
-  if (!call || event.ctrlKey || event.metaKey || event.altKey) return;
-  if (event.key === " " && call.mic.ptt && !event.target.closest?.(SPACE_OWNERS)) {
-    event.preventDefault();
-    if (!event.repeat && hooks.beginTalking()) spaceHeld = true;
-  } else if (event.key.toLowerCase() === "m" && !call.mic.ptt && !event.repeat && !event.target.closest?.(TYPING)) {
-    event.preventDefault();
-    hooks.setMuted(!call.mic.userMuted);
-  }
-});
-document.addEventListener("keyup", (event) => {
-  if (event.key !== " " || !spaceHeld) return;
-  event.preventDefault();
-  spaceHeld = false;
-  hooks.endTalking(true);
-});
-window.addEventListener("blur", () => {
-  spaceHeld = false;
-  hooks.endTalking(false);
-});
-
-voiceOrb?.addEventListener("click", () => {
-  if (!currentCall) void hooks.startCall();
-  else if (!currentCall.mic.ptt && STOPPABLE.has(voiceState(currentCall))) hooks.stopSidekick();
-});
-voiceOrb?.addEventListener("pointerdown", (event) => {
-  if (event.button === 0 && event.isPrimary && hooks.beginTalking()) voiceOrb.setPointerCapture(event.pointerId);
-});
-voiceOrb?.addEventListener("pointerup", (event) => {
-  if (voiceOrb.hasPointerCapture(event.pointerId)) hooks.endTalking(true);
-});
-voiceOrb?.addEventListener("lostpointercapture", () => hooks.endTalking(false));
 
 audioUnlock.addEventListener("click", () => {
   if (currentCall) playSpeaker(currentCall);

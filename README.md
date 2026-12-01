@@ -32,7 +32,7 @@ Open **Marin · Best** in the composer. The choice applies the next time you sta
 | Language | Auto, English, 中文, Bahasa Melayu, தமிழ் |
 | Model | Best (`gpt-realtime-2.1`, the default) or Fast (`gpt-realtime-2.1-mini`) |
 | Pace | Relaxed (0.85×) or Normal |
-| Microphone | Hands-free, or push to talk (hold the mic, or hold space) |
+| Microphone | Hands-free (M toggles mute), or push to talk (hold Space, the mic button, or the orb). In voice settings, change either key or choose Tap to start and tap again to send. Shortcuts work in the focused window and leave text fields and other controls alone. |
 
 `get_weather` fetches the live NEA two-hour forecast for a Singapore area. `save_memory` files the current photo, a title, and a caption in the scrapbook, and the server keeps a copy.
 

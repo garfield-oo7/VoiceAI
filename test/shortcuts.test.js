@@ -8,12 +8,13 @@ function keyboard(overrides = {}, ptt = true) {
   win.document = new EventTarget();
   const call = { link: "live", mic: { ptt, held: false, userMuted: false } };
   const turns = [];
+  let heldAt = 0;
   const detach = bindVoiceKeys(win, {
     getCall: () => call,
     preferences: () => settings,
     beginTalking() {
       if (call.mic.held) return false;
-      call.turn = {};
+      call.mic.heldAt = ++heldAt;
       call.mic.held = true;
       return true;
     },
@@ -147,4 +148,13 @@ test("M toggles hands-free mute only once per press and detached windows release
   k.detach();
   assert.equal(k.down("KeyM"), false);
   assert.ok(k.call.mic.userMuted);
+});
+
+test("a Command chord with a missing letter keyup leaves the next shortcut available", () => {
+  const k = keyboard();
+  k.down("MetaLeft", { metaKey: true });
+  k.down("KeyC", { metaKey: true });
+  k.up("MetaLeft");
+  assert.ok(k.down("Space"));
+  assert.ok(k.call.mic.held);
 });

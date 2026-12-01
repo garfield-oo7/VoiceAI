@@ -164,6 +164,19 @@
                       </div>
                     </div>
                     <div class="voice-tiers" id="talk-options" role="group" aria-label="Microphone mode"></div>
+                    <div class="shortcut-settings">
+                      <span id="talk-key-label">Push-to-talk key</span>
+                      <button id="talk-key" type="button" aria-labelledby="talk-key-label talk-key"></button>
+                      <button id="talk-key-reset" type="button" aria-label="Reset push-to-talk key to Space">Reset</button>
+                      <span id="mute-key-label">Mute key</span>
+                      <button id="mute-key" type="button" aria-labelledby="mute-key-label mute-key"></button>
+                      <button id="mute-key-reset" type="button" aria-label="Reset mute key to M">Reset</button>
+                      <span id="gesture-label">Hold or tap</span>
+                      <div class="voice-tiers" id="gesture-options" role="group" aria-labelledby="gesture-label">
+                        <button type="button" value="hold">Hold</button>
+                        <button type="button" value="tap">Tap</button>
+                      </div>
+                    </div>
                     <label class="interrupt-setting"><input id="allow-interrupt" type="checkbox"> Let me interrupt (use earphones)</label>
                     <label class="interrupt-setting"><input id="cues" type="checkbox"> Sounds and vibration</label>
                   </div>

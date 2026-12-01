@@ -65,7 +65,7 @@ export function bindVoiceKeys(win, { getCall, preferences, beginTalking, endTalk
     clearTimeout(active.timer);
     if (active.call !== getCall()) return;
     if (active.action === "hold") {
-      if (active.turn && active.turn === active.call.turn) endTalking(commit);
+      if (active.heldAt !== undefined && active.heldAt === active.call.mic.heldAt && active.call.mic.held) endTalking(commit);
     } else if (commit && active.onRelease) {
       activate(active);
     }
@@ -73,16 +73,23 @@ export function bindVoiceKeys(win, { getCall, preferences, beginTalking, endTalk
 
   function activate(active) {
     const call = active.call;
-    if (call !== getCall() || call.link !== "live") return;
+    if (call !== getCall() || call.link !== "live" || preferences() !== active.settings
+      || call.mic.ptt !== (active.action !== "mute")) return;
     if (active.action === "mute") setMuted(!call.mic.userMuted);
     else if (active.action === "tap" && call.mic.held) endTalking(true);
-    else if (beginTalking()) active.turn = call.turn;
+    else if (beginTalking({ awaitSoloRelease: active.action === "hold" && MODIFIER.test(active.code) })) {
+      active.heldAt = call.mic.heldAt;
+    }
+  }
+
+  // Track chords before a focused control (including the recorder) can consume the event.
+  function trackKey(event) {
+    down.add(event.code);
+    if (press && event.code !== press.code && MODIFIER.test(press.code)) finish(false);
   }
 
   function keydown(event) {
     const { code } = event;
-    down.add(code);
-    if (press && code !== press.code && MODIFIER.test(press.code)) finish(false);
     if (event.repeat || press) {
       if (press?.code === code && !MODIFIER.test(code)) event.preventDefault();
       return;
@@ -95,7 +102,7 @@ export function bindVoiceKeys(win, { getCall, preferences, beginTalking, endTalk
     if (code !== binding.code) return;
     const action = call.mic.ptt ? settings.mode : "mute";
     const modifier = MODIFIER.test(code);
-    const active = press = { code, call, action, onRelease: modifier && action !== "hold" };
+    const active = press = { code, call, action, settings, onRelease: modifier && action !== "hold" };
     if (!modifier) event.preventDefault();
     // Give a modifier chord time to form before interrupting a reply. A later chord discards the held audio.
     if (modifier && action === "hold") active.timer = setTimeout(() => activate(active), 180);
@@ -103,7 +110,9 @@ export function bindVoiceKeys(win, { getCall, preferences, beginTalking, endTalk
   }
 
   function keyup(event) {
-    down.delete(event.code);
+    // macOS can omit the keyup for a letter typed with Command.
+    if (event.code === "MetaLeft" || event.code === "MetaRight") down.clear();
+    else down.delete(event.code);
     if (!press || event.code !== press.code) return;
     event.preventDefault();
     finish(true);
@@ -116,13 +125,15 @@ export function bindVoiceKeys(win, { getCall, preferences, beginTalking, endTalk
     if (getCall()?.mic.held) endTalking(false);
   }
 
+  doc.addEventListener("keydown", trackKey, true);
   doc.addEventListener("keydown", keydown);
-  doc.addEventListener("keyup", keyup);
+  doc.addEventListener("keyup", keyup, true);
   win.addEventListener("blur", blur);
   return () => {
     finish(false);
+    doc.removeEventListener("keydown", trackKey, true);
     doc.removeEventListener("keydown", keydown);
-    doc.removeEventListener("keyup", keyup);
+    doc.removeEventListener("keyup", keyup, true);
     win.removeEventListener("blur", blur);
   };
 }
