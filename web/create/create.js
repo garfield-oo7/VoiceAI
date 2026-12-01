@@ -1,8 +1,11 @@
+import { api as authFetch, requireSignIn } from "../auth.js";
 import { GENRES, IMAGE_STYLES, PALETTES, isHexColour } from "./style-options.js";
 import { dominantColours, sampleColours } from "./palette.js";
 import { makeCollage } from "./makers/collage.js";
-import { applyBookStyle, renderStorybook } from "./makers/storybook.js";
+import { renderBook } from "./makers/storybook.js";
 import { makeVideo } from "./makers/video.js";
+
+await requireSignIn({ needsKey: true });
 
 const MAX_FILES = 20;
 const STYLE_KEY = "sidekick.create.style";
@@ -11,10 +14,16 @@ const VOICE_KEY = "sidekick.create.voice";
 const FIRST_QUESTION = "Lovely! What would you like to make? A collage, a storybook for kids, or a video for socials?";
 const FOLLOW_UP_QUESTIONS = {
   collage: "Which layout would you like? Grid, polaroid, or mosaic?",
-  story: "What's your child's name, and what language should I use for the story?",
   video: "What format would you like? A reel, square, or wide video?",
 };
-const SPEECH_LANGUAGES = { English: "en-SG", 中文: "zh-SG", Melayu: "ms-SG", தமிழ்: "ta-SG" };
+const JUST_MAKE_IT = "Just make it";
+const STORY_REQUEST = "Make a storybook for kids.";
+const CHAT_TURNS = 20;
+const BOOK_POLL_MS = 2000;
+const BOOK_STAGES = {
+  research: "Looking things up", planning: "Writing the pages", illustrating: "Drawing the pictures",
+  narrating: "Recording the narration", sound: "Adding sound",
+};
 const byId = (id) => document.getElementById(id);
 const options = [...document.querySelectorAll("[data-kind]")];
 const dropZone = byId("drop-zone");
@@ -34,9 +43,9 @@ const swatches = byId("palette-swatches");
 let savedStyle = {};
 try { savedStyle = JSON.parse(localStorage.getItem(STYLE_KEY)) || {}; } catch {}
 let imageStyle = Object.hasOwn(IMAGE_STYLES, savedStyle.imageStyle) ? savedStyle.imageStyle : "Photo";
-const genres = { story: "", video: "" };
+const genres = { video: "" };
 for (const [type, choices] of Object.entries(GENRES)) {
-  if (choices.includes(savedStyle.genres?.[type])) genres[type] = savedStyle.genres[type];
+  if (Object.hasOwn(genres, type) && choices.includes(savedStyle.genres?.[type])) genres[type] = savedStyle.genres[type];
 }
 instructions.value = typeof savedStyle.instructions === "string" ? savedStyle.instructions.slice(0, 500) : "";
 let palette = Array.isArray(savedStyle.palette) && savedStyle.palette.length === 5 && savedStyle.palette.every(isHexColour)
@@ -45,6 +54,10 @@ let paletteMode = Object.hasOwn(PALETTES, savedStyle.paletteMode) || savedStyle.
   ? savedStyle.paletteMode : "auto";
 let paletteRun = 0;
 let kind;
+/** The storybook interview in progress: its draft book, the chat turns so far, and how to cancel it. */
+let interview = null;
+/** This session's draft book: its id, each tile's upload (resolving to its asset id), and deletions still running. */
+let draft = null;
 let screen = "edit";
 let resultUrl;
 let voiceEnabled = true;
@@ -76,7 +89,7 @@ function stopVoice() {
 }
 
 function speak(text) {
-  if (!voiceEnabled || listening) return;
+  if (!voiceEnabled || listening || !text) return;
   const { signal } = voiceSession;
   voiceQueue = voiceQueue.then(async () => {
     if (signal.aborted) return;
@@ -215,32 +228,268 @@ renderChips("image-style-chips", "imageStyle", Object.keys(IMAGE_STYLES), imageS
 
 function selectKind(value) {
   kind = value;
+  interview?.abort.abort();
+  interview = null;
+  byId("interview").hidden = kind !== "story";
+  intent.querySelector('[type="submit"]').disabled = false;
   options.forEach((button) => {
     const selected = button.dataset.kind === kind;
     button.setAttribute("aria-pressed", selected);
-    byId(`${button.dataset.kind}-settings`).hidden = !selected;
+    byId(`${button.dataset.kind}-settings`)?.toggleAttribute("hidden", !selected);
   });
-  followUp.hidden = !kind;
+  followUp.hidden = !kind || kind === "story";
   instructions.placeholder = {
-    story: "Make it a bedtime story about our trip to Sentosa",
     video: "Focus on our day at the beach",
     collage: "Any special style or instructions?",
   }[kind] || "";
-  const choices = GENRES[kind];
+  const choices = Object.hasOwn(genres, kind) && GENRES[kind];
   byId("genre-settings").hidden = !choices;
   if (choices) renderChips("genre-chips", "genre", ["", ...choices], genres[kind], value => {
     genres[kind] = value;
   });
-  mic.setAttribute("aria-label", kind ? "Speak custom instructions" : "Speak your answer");
-  byId("quality-settings").hidden = kind !== "story" && kind !== "video";
-  intentText.placeholder = kind === "story" ? "Or tell Sidekick your child’s name…" :
+  mic.setAttribute("aria-label", kind && kind !== "story" ? "Speak custom instructions" : "Speak your answer");
+  byId("quality-settings").hidden = kind !== "video";
+  intentText.placeholder = kind === "story" ? "Or type your answer…" :
     kind ? "Or tell Sidekick your choice…" : "Or tell Sidekick what you want…";
   notice("intent-error");
   notice("build-error");
   stopVoice();
-  if (kind) {
-    unlockVoice();
-    speak(`${FOLLOW_UP_QUESTIONS[kind]} ${STYLE_QUESTION}`);
+  if (kind) unlockVoice();
+  if (kind === "story") void startInterview();
+  else if (kind) speak(`${FOLLOW_UP_QUESTIONS[kind]} ${STYLE_QUESTION}`);
+}
+
+/** fetch that returns the JSON reply, or throws its error message with the HTTP status. */
+async function api(url, init) {
+  const response = await authFetch(url, init);
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw Object.assign(new Error(result.error || `Request failed (${response.status}).`), { status: response.status });
+  return result;
+}
+
+/** Upload one file to a draft book. A type the book can't read goes up as its JPEG preview instead. */
+async function uploadAsset(id, { file, poster }) {
+  const send = (body, type, name) => api(`../api/books/${encodeURIComponent(id)}/assets`, {
+    method: "POST",
+    headers: {
+      "Content-Type": type,
+      "X-File-Name": encodeURIComponent(name),
+      ...(file.lastModified ? { "X-Taken-At": new Date(file.lastModified).toISOString() } : {}),
+    },
+    body,
+  });
+  try {
+    return (await send(file, file.type, file.name)).asset.id;
+  } catch (error) {
+    const src = error.status === 415 && await poster;
+    if (!src) throw error;
+    return (await send(await (await fetch(src)).blob(), "image/jpeg", `${file.name}.jpg`)).asset.id;
+  }
+}
+
+/** The session's draft book, made once. A draft that is already being made, or is gone, is replaced by a new one. */
+async function draftBook(signal) {
+  const book = draft;
+  if (book) {
+    try {
+      if ((await api(`../api/books/${encodeURIComponent(await book.id)}`, { cache: "no-store", signal })).status !== "draft" && draft === book) draft = null;
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      if (draft === book) draft = null;
+    }
+  }
+  if (!draft) {
+    // Made without the interview's signal: an interview restarted while this runs shares the same new draft.
+    const fresh = draft = { id: null, uploads: new Map(), queue: Promise.resolve(), removals: new Set() };
+    fresh.id = api("../api/books", { method: "POST" }).then(({ id }) => id, (error) => {
+      if (draft === fresh) draft = null;
+      throw error;
+    });
+  }
+  return draft;
+}
+
+/** Upload each tile to the draft once, one at a time. Uploads belong to the draft, so restarting the interview never cancels one. */
+function uploadNew(book) {
+  for (const item of uploads) {
+    if (book.uploads.has(item)) continue;
+    const upload = book.queue.then(async () => (book.uploads.get(item) === upload ? uploadAsset(await book.id, item) : null));
+    // A failed upload is forgotten, so the next interview tries it again.
+    upload.catch(() => book.uploads.get(item) === upload && book.uploads.delete(item));
+    book.uploads.set(item, upload);
+    book.queue = upload.catch(() => {});
+  }
+  return Promise.all([...uploads.map((item) => book.uploads.get(item)), ...book.removals]);
+}
+
+/** A removed tile leaves the draft too: once its upload has an asset id, delete it. The next look waits for this. */
+function removeUpload(item) {
+  const book = draft;
+  const upload = book?.uploads.get(item);
+  if (!upload) return;
+  book.uploads.delete(item);
+  const removal = upload
+    .then(async (assetId) => assetId && api(`../api/books/${encodeURIComponent(await book.id)}/assets/${encodeURIComponent(assetId)}`, { method: "DELETE" }))
+    .catch((error) => console.warn("Could not remove the file from the draft book.", error))
+    .finally(() => book.removals.delete(removal));
+  book.removals.add(removal);
+}
+
+/** Storybook: upload new files to the session's draft book, let Sidekick look, then run the same interview as the main chat. */
+async function startInterview() {
+  const run = interview = { id: null, turns: [], question: "", busy: false, abort: new AbortController() };
+  const { signal } = run.abort;
+  byId("interview-turns").replaceChildren();
+  setInterviewBusy(run, "Taking a look at your photos and videos…");
+  speak("Let me take a look.");
+  try {
+    const book = await draftBook(signal);
+    run.id = await book.id;
+    await uploadNew(book);
+    await api(`../api/books/${encodeURIComponent(run.id)}/look`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: STORY_REQUEST }), signal,
+    });
+    run.busy = false;
+    const videos = uploads.filter(({ file }) => file.type.startsWith("video/")).length;
+    const counts = [[uploads.length - videos, "photo"], [videos, "video"]].filter(([count]) => count)
+      .map(([count, noun]) => `${count} ${noun}${count === 1 ? "" : "s"}`);
+    await answerInterview(`Attached ${counts.join(" and ")}. ${STORY_REQUEST}`, { echo: false });
+  } catch (error) {
+    if (signal.aborted) return;
+    setInterviewBusy(run, "");
+    notice("intent-error", `${error.message} Choose Storybook to try again.`);
+  }
+}
+
+function setInterviewBusy(run, status) {
+  if (interview !== run) return;
+  run.busy = Boolean(status);
+  byId("interview-status").textContent = status;
+  byId("interview-status").hidden = !status;
+  byId("interview").setAttribute("aria-busy", run.busy);
+  byId("interview").querySelectorAll(".answer-chips button").forEach((button) => { button.disabled = run.busy; });
+  intent.querySelector('[type="submit"]').disabled = run.busy;
+}
+
+function interviewLine(role, text) {
+  const line = document.createElement("li");
+  line.className = role;
+  line.textContent = text;
+  byId("interview-turns").append(line);
+  return line;
+}
+
+function answerChips({ options = [], confirm = false }) {
+  const answers = confirm
+    ? (options.length ? options : ["Make it"])
+    : [...options.filter((option) => option.toLowerCase().replace(/[.!]+$/, "") !== JUST_MAKE_IT.toLowerCase()), JUST_MAKE_IT];
+  const group = document.createElement("li");
+  group.className = "answer-chips";
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", "Quick answers");
+  group.append(...answers.map((answer, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = answer;
+    if (confirm ? index === 0 : answer === JUST_MAKE_IT) button.className = "make-it";
+    button.addEventListener("click", () => void answerInterview(answer));
+    return button;
+  }));
+  return group;
+}
+
+/** Send one answer to the interview. Sidekick replies with the next question, the summary, or the book it started. */
+async function answerInterview(text, { echo = true } = {}) {
+  const run = interview;
+  text = text.trim().slice(0, 1000);
+  if (!run?.id || run.busy || !text) return;
+  notice("intent-error");
+  if (listening) recognition.abort();
+  stopVoice();
+  const line = echo && interviewLine("user", text);
+  if (echo) intentText.value = "";
+  run.turns.push({ role: "user", text });
+  setInterviewBusy(run, "Sidekick is thinking…");
+  try {
+    const result = await api("../api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ turns: run.turns.slice(-CHAT_TURNS), book: { id: run.id } }),
+      signal: run.abort.signal,
+    });
+    if (interview !== run) return;
+    if (result.book?.id) {
+      interview = null;
+      showBook(result.book.id, result.text);
+      return;
+    }
+    if (!result.interview) throw new Error("Sidekick couldn't start the questions.");
+    run.turns.push({ role: "assistant", text: result.text, ...(result.confirm === true ? { confirm: true } : {}) });
+    run.question = result.text;
+    byId("interview-turns").querySelector(".answer-chips")?.remove();
+    interviewLine("assistant", result.text);
+    byId("interview-turns").append(answerChips(result));
+    setInterviewBusy(run, "");
+    intent.scrollIntoView({ block: "nearest" });
+    speak(result.text);
+  } catch (error) {
+    if (run.abort.signal.aborted || interview !== run) return;
+    run.turns.pop();
+    if (line) {
+      line.remove();
+      intentText.value ||= text;
+    }
+    setInterviewBusy(run, "");
+    notice("intent-error", run.turns.length ? error.message : `${error.message} Choose Storybook to try again.`);
+  }
+}
+
+/** Show the book Sidekick started in the preview, and fill it in as pages, art and narration arrive. */
+function showBook(id, text) {
+  clearResult();
+  const status = document.createElement("p");
+  status.className = "book-status";
+  status.setAttribute("aria-live", "polite");
+  status.textContent = "Getting started…";
+  const container = document.createElement("div");
+  preview.append(status, container);
+  const open = byId("open-book");
+  open.href = `../book/?id=${encodeURIComponent(id)}`;
+  open.hidden = false;
+  download.hidden = true;
+  byId("result-title").textContent = "Your storybook";
+  screen = "result";
+  updateScreen();
+  window.scrollTo(0, 0);
+  byId("result-title").focus();
+  speak(text || "Making your book now.");
+  void watchBook(id, status, container);
+}
+
+async function watchBook(id, status, container) {
+  for (let delay = 0; ; delay = BOOK_POLL_MS) {
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    if (!container.isConnected) return;
+    try {
+      const job = await api(`../api/books/${encodeURIComponent(id)}`, { cache: "no-store" });
+      if (!container.isConnected) return;
+      if (job.book?.pages?.length) renderBook(container, job.book);
+      const { done = 0, total = 0 } = job.progress ?? {};
+      if (job.status === "making") {
+        status.textContent = `${BOOK_STAGES[job.stage] ?? "Getting started"}…${total ? ` ${done} of ${total}` : ""}`;
+        continue;
+      }
+      status.textContent = job.status === "ready" ? "" : job.error || "Some of this book couldn't be made.";
+      status.hidden = job.status === "ready";
+      if (job.status === "ready") speak("Your storybook is ready.");
+      return;
+    } catch (error) {
+      if (error.status === 404) {
+        status.textContent = "This book is no longer available.";
+        return;
+      }
+      status.textContent = "Lost the connection. Trying again…";
+    }
   }
 }
 
@@ -346,10 +595,11 @@ function addFiles(files) {
     uploads.push(item);
     remove.addEventListener("click", () => {
       uploads.splice(uploads.indexOf(item), 1);
+      removeUpload(item);
       void refreshPalette();
       const next = tile.nextElementSibling || tile.previousElementSibling;
       tile.remove();
-      if (!uploads.length) selectKind();
+      if (!uploads.length || kind === "story") selectKind(uploads.length ? kind : undefined);
       notice("upload-error");
       notice("build-error");
       updateScreen();
@@ -358,11 +608,12 @@ function addFiles(files) {
   }
   updateScreen();
   if (firstUpload && uploads.length) speak(FIRST_QUESTION);
+  else if (kind === "story" && available && media.length) selectKind(kind);
   void refreshPalette();
 }
 
 async function request(endpoint, body, blob = false, signal) {
-  const response = await fetch(`../api/create/${endpoint}`, body && {
+  const response = await authFetch(`../api/create/${endpoint}`, body && {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -389,60 +640,6 @@ async function narrate(text, container = preview) {
     }
     return undefined;
   }
-}
-
-function silentAudio() {
-  const bytes = new Uint8Array(46);
-  const header = new DataView(bytes.buffer);
-  for (const [offset, text] of [[0, "RIFF"], [8, "WAVEfmt "], [36, "data"]]) {
-    bytes.set(new TextEncoder().encode(text), offset);
-  }
-  header.setUint32(4, 38, true);
-  header.setUint32(16, 16, true);
-  header.setUint16(20, 1, true);
-  header.setUint16(22, 1, true);
-  header.setUint32(24, 8000, true);
-  header.setUint32(28, 16000, true);
-  header.setUint16(32, 2, true);
-  header.setUint16(34, 16, true);
-  header.setUint32(40, 2, true);
-  return new Blob([bytes], { type: "audio/wav" });
-}
-
-function storyDownload(story, images, treatment) {
-  const doc = document.implementation.createHTMLDocument(story.title);
-  doc.documentElement.lang = "en";
-  const viewport = doc.createElement("meta");
-  viewport.name = "viewport";
-  viewport.content = "width=device-width, initial-scale=1";
-  const style = doc.createElement("style");
-  style.textContent = `
-    body { max-width: 38rem; margin: auto; padding: 1rem; font: 1.125rem/1.6 var(--book-font, system-ui); color: var(--book-ink, #392e49); background: var(--book-paper, #fff8ed); }
-    img { display: block; max-width: 100%; max-height: 65vh; border-radius: .6rem; filter: var(--book-filter, none); }
-    section { margin: 2rem 0; padding: 1rem; border: 2px solid var(--book-accent, #eee5f8); border-radius: 1rem; }
-    [data-image-style="Crayon"] section { background-image: repeating-linear-gradient(115deg, #66452412 0 1px, transparent 1px 5px); }
-    [data-image-style="Comic"] section p { border: 3px solid currentColor; border-radius: 1.25rem; padding: .6rem; }
-  `;
-  applyBookStyle(doc.body, treatment);
-  doc.head.append(viewport, style);
-  const title = doc.createElement("h1");
-  title.textContent = story.title;
-  doc.body.append(title);
-
-  for (const page of story.pages) {
-    const section = doc.createElement("section");
-    if (images[page.imageIndex]) {
-      const image = doc.createElement("img");
-      image.src = images[page.imageIndex];
-      image.alt = "";
-      section.append(image);
-    }
-    const text = doc.createElement("p");
-    text.textContent = page.text;
-    section.append(text);
-    doc.body.append(section);
-  }
-  return new Blob(["<!doctype html>", doc.documentElement.outerHTML], { type: "text/html;charset=utf-8" });
 }
 
 async function build(settings) {
@@ -484,29 +681,6 @@ async function build(settings) {
       title = "Your collage";
       media = new Image();
       media.alt = "Your photos arranged as a collage";
-    } else if (kind === "story") {
-      setProgress("Thinking up your story…");
-      const childName = settings.get("childName").trim();
-      const story = await request("story", {
-        images,
-        audience: "kids",
-        childName: childName || undefined,
-        language: settings.get("language"),
-        quality,
-        style,
-      });
-      const storyContainer = document.createElement("div");
-      preview.append(storyContainer);
-      renderStorybook(storyContainer, story, images, {
-        style,
-        narrate: async (text) => {
-          stopVoice();
-          return await narrate(text, storyContainer) || silentAudio();
-        },
-      });
-      blob = storyDownload(story, images, style);
-      filename = "sidekick-storybook.html";
-      title = "Your storybook";
     } else {
       setProgress("Writing your video script…");
       const { script, captions } = await request("script", { images, style, quality });
@@ -532,7 +706,7 @@ async function build(settings) {
     screen = "result";
     updateScreen();
     byId("result-title").focus();
-    speak(kind === "story" ? "Your storybook is ready. Use the read-aloud button to hear it." : `${title} is ready.`);
+    speak(`${title} is ready.`);
   } catch (error) {
     stopVoice();
     clearResult();
@@ -549,11 +723,14 @@ function clearResult() {
   if (resultUrl) URL.revokeObjectURL(resultUrl);
   resultUrl = undefined;
   download.removeAttribute("href");
+  download.hidden = false;
+  byId("open-book").hidden = true;
   notice("narration-error");
 }
 
 function startEditing(reset) {
   clearResult();
+  draft = null;
   selectKind();
   const customInstructions = instructions.value;
   followUp.reset();
@@ -618,20 +795,6 @@ function applyFollowUpAnswer(text) {
       return true;
     }
   }
-  if (kind === "story") {
-    const language = {
-      english: "English",
-      chinese: "中文",
-      mandarin: "中文",
-      malay: "Melayu",
-      melayu: "Melayu",
-      tamil: "தமிழ்",
-    }[text.toLowerCase()] || text;
-    if (Object.hasOwn(SPEECH_LANGUAGES, language)) {
-      followUp.elements.language.value = language;
-      return true;
-    }
-  }
   return false;
 }
 
@@ -639,24 +802,20 @@ options.forEach((button) => button.addEventListener("click", () => selectKind(bu
 intent.addEventListener("submit", (event) => {
   event.preventDefault();
   const text = intentText.value.trim();
+  if (kind === "story") {
+    void answerInterview(text);
+    return;
+  }
   if (applyFollowUpAnswer(text)) {
     notice("intent-error");
     followUp.scrollIntoView({ block: "nearest" });
     return;
   }
   const match = text.match(/\b(collage|(?:story\s*)?books?|stor(?:y|ies)|videos?|reels?)\b/i)?.[0].toLowerCase();
-  if (!match && kind === "story" && text) {
-    followUp.elements.childName.value = text.replace(/^(?:(?:my child[’']s |the )?name is\s+|(?:her|his|their) name is\s+|(?:call (?:her|him|them))\s+)/i, "")
-      .replace(/[.!?]$/, "").slice(0, 80);
-    notice("intent-error");
-    followUp.scrollIntoView({ block: "nearest" });
-    return;
-  }
   if (!match) {
     notice("intent-error", {
       collage: "Try saying grid, polaroid, or mosaic.",
       video: "Try saying reel, square, or wide.",
-      story: "Enter a name or choose a language below.",
     }[kind] || "Tell Sidekick if you want a collage, storybook, or video.");
     return;
   }
@@ -681,7 +840,9 @@ voiceToggle.addEventListener("click", () => {
   updateVoiceToggle();
   if (voiceEnabled) {
     unlockVoice();
-    if (screen === "edit" && uploads.length) speak(kind ? `${FOLLOW_UP_QUESTIONS[kind]} ${STYLE_QUESTION}` : FIRST_QUESTION);
+    if (screen === "edit" && uploads.length) {
+      speak(kind === "story" ? interview?.question || "" : kind ? `${FOLLOW_UP_QUESTIONS[kind]} ${STYLE_QUESTION}` : FIRST_QUESTION);
+    }
   } else {
     stopVoice();
   }
@@ -697,7 +858,7 @@ if (recognition) {
     stopVoice();
     unlockVoice();
     notice("intent-error");
-    recognition.lang = SPEECH_LANGUAGES[followUp.elements.language.value] || "en-SG";
+    recognition.lang = "en-SG";
     try {
       recognition.start();
       listening = true;
@@ -710,7 +871,7 @@ if (recognition) {
     listening = false;
     if (screen !== "edit" || !uploads.length) return;
     const answer = event.results[0][0].transcript;
-    if (kind) {
+    if (kind && kind !== "story") {
       instructions.value = answer.trim().slice(0, 500);
       saveStyle();
       instructions.focus();

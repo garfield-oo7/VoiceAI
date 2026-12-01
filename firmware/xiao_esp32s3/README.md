@@ -9,7 +9,8 @@
 3. Copy `secrets.h.example` to `secrets.h` in the sketch folder. Set `WIFI_SSID`
    and `WIFI_PASSWORD` to the hotspot credentials. Set `SERVER_HOST` to the
    laptop's LAN IP address. Keep `SERVER_PORT` at `3000` unless the server uses
-   a different port.
+   a different port. Set `FRAME_TOKEN` to the server's `XIAO_TOKEN`; without it
+   the server answers `POST /frame -> 403`.
 4. Start the laptop server and make sure it accepts connections from the hotspot.
    Connect the XIAO ESP32-S3 Sense over USB, select its port, and upload.
 5. Open Serial Monitor at `115200`. Look for `Camera ready` and repeated lines

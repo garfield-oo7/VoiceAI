@@ -1,27 +1,17 @@
 import handler from "vinext/server/fetch-handler";
 import { runWithConnectorBinding } from "../lib/connector-context";
 import type { ConnectorBinding } from "../lib/connector-contract.mjs";
-import { getWeather, startSession } from "./jalan-routes";
-import { serveLibrary } from "./library-routes";
-import { serveCreate } from "./create-routes";
+import { sweep } from "./calls";
+import { serverRoute } from "./routes";
 
 const worker = {
   fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext<{ CONNECTORS?: ConnectorBinding }>) {
-    const url = new URL(request.url);
-    if (url.pathname.startsWith("/api/create/")) {
-      return serveCreate(request, url.pathname, env);
-    }
-    if (url.pathname === "/library" || url.pathname.startsWith("/library/")) {
-      return serveLibrary(request, url, env);
-    }
-    if (url.pathname === "/session") {
-      if (request.method === "POST") return startSession(request, env);
-      return new Response(null, { status: 405, headers: { Allow: "POST" } });
-    }
-    if (url.pathname === "/weather") {
-      if (request.method === "GET") return getWeather(url);
-      return new Response(null, { status: 405, headers: { Allow: "GET" } });
-    }
+    // Sites has no Cron Trigger, so every request the worker serves also hangs up the calls whose paid time ran out.
+    ctx.waitUntil(sweep(env).catch((error) => {
+      console.error("Could not sweep voice calls", error instanceof Error ? error.message : "Unknown error");
+    }));
+    const response = serverRoute(request, env);
+    if (response) return response;
     let binding = ctx.props?.CONNECTORS;
     // Local preview emulates the same request-scoped capability. This branch and
     // the auxiliary service binding are absent from production builds.

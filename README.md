@@ -57,7 +57,7 @@ The sidebar holds **New conversation**, **Library**, **Create**, **History**, **
 
 History opens a past conversation in the main window while a live call can keep going. Links use `#chat/<id>` and the browser Back button works.
 
-Library is a shared catalogue of images from the chat, one frame per question plus saved memories, grouped by day, with a full-screen viewer and download. Anyone with the link can open it. The composer says so.
+Library is a shared catalogue of images from the chat, one frame per question plus saved memories, grouped by day, with a full-screen viewer and download. Only the signed-in owner can open it.
 
 ## Create
 
@@ -77,17 +77,20 @@ Node.js 20 or later.
 
 ```sh
 npm install
-cp .env.example .env   # set OPENAI_API_KEY
+cp .env.example .env   # set OPENAI_API_KEY and OWNER_PASSCODE
 npm start
 ```
 
-Open `http://localhost:3000`. Tap the orb and allow the microphone. Allow the camera only when you want Sidekick to see.
+Open `http://localhost:3000` and sign in with `OWNER_PASSCODE`. Each device signs in once and stays signed in for 30 days. Every route except the sign-in, the page files and the camera's `POST /frame` needs that sign-in. Tap the orb and allow the microphone. Allow the camera only when you want Sidekick to see.
 
 A phone browser needs HTTPS for the microphone and camera. Run `npx localtunnel --port 3000` or `cloudflared tunnel --url http://localhost:3000` and open that address.
 
 | Variable | Required | Default |
 | --- | --- | --- |
 | `OPENAI_API_KEY` | yes | |
+| `OWNER_PASSCODE` | yes, to sign in | |
+| `XIAO_TOKEN` | for the XIAO camera | |
+| `SESSION_SECRET` | no | derived from `OWNER_PASSCODE` |
 | `ELEVENLABS_API_KEY` | for Create narration | |
 | `ELEVENLABS_VOICE_ID` | no | Darian |
 | `OPENAI_REALTIME_MODEL` | no | `gpt-realtime-2.1` |
@@ -96,9 +99,30 @@ A phone browser needs HTTPS for the microphone and camera. Run `npx localtunnel 
 | `OPENAI_MAX_MODEL` | no | `gpt-6.2-sol` |
 | `PORT` | no | `3000` |
 
-On the ChatGPT Site: Sidekick → More actions → Settings → Environment variables. Add the keys, mark them secret, then republish.
-
 Darian is an ElevenLabs Voice Library voice. Use a plan that can call that voice, or set `ELEVENLABS_VOICE_ID` to one your key can use.
+
+## On the ChatGPT Site
+
+The Site runs the live voice assistant (voice, typed chat with web lookup, the weather, the scrapbook) on the owner's key. Visitors sign in with ChatGPT. Books, attachments, Create, the XIAO camera and the Library are left out there, and their routes answer 404.
+
+Set these under Sidekick → More actions → Settings → Environment variables, then republish:
+
+| Variable | Required | Notes |
+| --- | --- | --- |
+| `OPENAI_API_KEY` | yes, secret | pays for every visitor |
+| `OPEN_UNTIL` | yes | when the open week ends, such as `2026-12-09T00:00:00+08:00`. Unset or past: the Site says the week has ended and spends nothing |
+| `VISITOR_SECRET` | yes, secret | random, set once before the first visitor and never changed: it keys the visitor ids the page keeps chats under, so a new value forgets every visitor's saved chats |
+| `OPENAI_REALTIME_MODEL` | no | `gpt-realtime-2.1` |
+
+The daily limits per person and for everyone live in [site/worker/open-week.ts](site/worker/open-week.ts), counted per Singapore day in D1 (migrations `site/drizzle/0001_*.sql` and `0002_*.sql`). When OpenAI answers that the project's spend limit is reached, the Site says the week is paused and asks OpenAI again only after 10 minutes.
+
+The worker opens each voice call itself ([site/worker/calls.ts](site/worker/calls.ts)). The page sends its WebRTC offer to `/session` and gets back only the SDP answer, never an OpenAI credential. Each call is recorded in D1 with the time it is paid until. It is paid 30 seconds when it starts and 30 more each time the page reports in, never more than a minute ahead. The worker hangs a call up once that time passes, today's voice time runs out, or the week closes or pauses. A visitor's calls at once all draw on the same voice time. Sites has no Cron Trigger, so the worker looks for such calls on every request it serves. With no requests at all, OpenAI still ends a call after 60 minutes, so the worst case for voice is the everyone `sessions` cap times 60 minutes (150 hours a day).
+
+After each publish, check:
+
+1. A signed-out request with a forged identity header is not signed in. `curl -s -H 'oai-authenticated-user-id: forged' https://<site>/api/auth/me` must answer `"kind":null`.
+2. A voice call and a typed chat work from the Site in a browser. A 403 on every POST means the hosting changes `Sec-Fetch-Site` or `Origin`, which the worker checks on each POST.
+3. `curl -s -X POST -H 'Content-Type: application/json' -H 'Origin: https://evil.example' https://<site>/api/chat` answers 403.
 
 ## Create API
 
@@ -116,14 +140,14 @@ Both text routes accept an optional `style` object: `instructions` (up to 500 ch
 | Detailed | `detailed` | `gpt-6.1-terra` | Medium | 90 seconds | `OPENAI_DETAILED_MODEL` |
 | Most detailed | `max` | `gpt-6.2-sol` | Medium | 150 seconds | `OPENAI_MAX_MODEL` |
 
-The owner prompt for Create lives in [server/prompts/create-system.md](server/prompts/create-system.md). Express reads it at startup. For the Site worker, run `npm --prefix site run sync-prompt` before building and commit `site/worker/create-system-prompt.ts`.
+The owner prompt for Create lives in [server/prompts/create-system.md](server/prompts/create-system.md). Express reads it at startup.
 
 ## In the repo
 
 - `server/` mints the Realtime session, proxies the [NEA two-hour forecast](https://api-open.data.gov.sg/v2/real-time/api/two-hr-forecast), saves memories, and relays XIAO frames at `POST /frame` and `GET /frame.jpg`.
 - `web/` is the phone-first app. No build step.
 - `web/create/` is the collage, storybook, and social-video studio.
-- `site/` is the same app packaged for ChatGPT Sites.
+- `site/` is the live assistant packaged for ChatGPT Sites. `npm --prefix site run sync:web` copies the app from `web/`.
 - `firmware/xiao_esp32s3/` is the camera sketch.
 - `docs/demo-script.md` is the two-minute stage script.
 - `docs/demo.mp4` is the clip at the top of this page. `docs/xiao.jpg` is the camera photo.

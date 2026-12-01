@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Book · Sidekick</title>
+  <script src="../theme.js"></script>
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="book.css">
+  <script type="module" src="book.js"></script>
+</head>
+<body class="book-page">
+  <header class="book-header">
+    <a class="book-back" href="../">← Sidekick</a>
+    <p class="book-progress" id="progress" role="status" hidden></p>
+    <div class="book-reel" id="reel" hidden>
+      <p class="book-reel-status" id="reel-status" role="status" hidden></p>
+      <button type="button" id="reel-make">Make video</button>
+      <button type="button" id="reel-watch" hidden>Watch video</button>
+      <a id="reel-download" hidden>Download</a>
+    </div>
+  </header>
+  <dialog class="book-reel-player" id="reel-player" aria-label="Book video">
+    <video id="reel-video" controls playsinline preload="metadata"></video>
+    <form method="dialog"><button type="submit">Close</button></form>
+  </dialog>
+  <main class="book-main">
+    <div class="book-message" id="message" hidden>
+      <h1 id="message-title"></h1>
+      <p id="message-text"></p>
+      <button type="button" id="retry" hidden>Try again</button>
+    </div>
+    <div id="book"></div>
+  </main>
+</body>
+</html>
