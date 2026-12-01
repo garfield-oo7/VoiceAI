@@ -5,7 +5,7 @@ export const LIBRARY_BODY_LIMIT = MAX_BASE64_LENGTH + 80_000;
 export const LIBRARY_PAGE_SIZE = 40;
 export const LIBRARY_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
-/** @typedef {{ id: string, createdAt: string, source: "phone" | "xiao", kind: "look" | "memory", label?: string | null, caption?: string | null, prompt?: string | null }} LibraryRecord */
+/** @typedef {{ id: string, createdAt: string, source: "phone" | "xiao" | "screen", kind: "look" | "memory", label?: string | null, caption?: string | null, prompt?: string | null }} LibraryRecord */
 
 /** @param {unknown} body */
 export function parseLibraryUpload(body) {
@@ -13,7 +13,7 @@ export function parseLibraryUpload(body) {
     return { error: "Image, kind, and source are required.", status: 400 };
   }
   const { image, kind, source } = body;
-  if ((kind !== "look" && kind !== "memory") || (source !== "phone" && source !== "xiao")) {
+  if ((kind !== "look" && kind !== "memory") || (source !== "phone" && source !== "xiao" && source !== "screen")) {
     return { error: "Invalid image kind or source.", status: 400 };
   }
   const invalidJpeg = { error: "A valid JPEG data URL is required.", status: 400 };

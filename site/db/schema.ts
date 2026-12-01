@@ -3,7 +3,7 @@ import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlit
 export const library = sqliteTable("library", {
   id: text("id").primaryKey(),
   createdAt: text("created_at").notNull(),
-  source: text("source", { enum: ["phone", "xiao"] }).notNull(),
+  source: text("source", { enum: ["phone", "xiao", "screen"] }).notNull(),
   kind: text("kind", { enum: ["look", "memory"] }).notNull(),
   label: text("label"),
   caption: text("caption"),
