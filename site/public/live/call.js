@@ -7,7 +7,7 @@ import { addFrameThumb, addTranscript, clearAnswerChips, removeLiveRow, renderHi
 import { finishSpeech, followSpeech, heardWords, inboundAudio, listenSpeech, renderSpeech, speechElapsed, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
 import { cue, measureLevel, remoteLevel, render, setStatus, startLevels, stopLevels, streamLevel } from "./stage.js";
 import { imageBudget, ScreenItem } from "./screen.js";
-import { LIVE_MODEL, LiveSession } from "./live-session.js";
+import { LIVE_MODEL, LiveSession, MIC_SPEECH_LEVEL } from "./live-session.js";
 import { runLiveTool, runTool } from "./tools.js";
 import {
   audioUnlock, currentCall, EVENT, hasSettings, ITEM, openMic, openPeer, plain, plainError, playSpeaker, refreshSoundOutputs, refuseVoice,
@@ -22,6 +22,9 @@ const METER_LEAD_SECONDS = 20;
 const SITE_CALL_VERSION = 1;
 /** Why a Site call ended itself after `access.idleEndSeconds` of standby (the worker sets 60). */
 const QUIET_ENDED = "Call ended after a minute of quiet. Tap to start again.";
+const TAP_PAUSE_MS = 800;
+const TAP_GRACE_MS = 30_000;
+const TAP_REPLY_WAIT_MS = 15_000;
 /** A mic that takes longer than this to arrive is waiting on the browser's permission prompt. */
 const MIC_PROMPT_MS = 300;
 /**
@@ -864,6 +867,7 @@ function handleEvent(call, event) {
       const turnId = event.response.metadata?.turn;
       if (pending && !pending.id && (turnId === undefined || turnId === String(pending.turn.id))) {
         pending.id = event.response.id;
+        clearTimeout(pending.turn.tapReplyTimer);
         if (pending.cancelled) call.cancelled.add(pending.id);
       }
       break;
@@ -1626,12 +1630,39 @@ export function beginTalking({ awaitSoloRelease = false } = {}) {
   if (!awaitSoloRelease) accept(call, newTurn(call, "ptt"));
   Object.assign(call.mic, { held: true, heldAt: performance.now(), awaitingSoloRelease: awaitSoloRelease });
   if (voiceShortcuts.mode === "tap" && access.idleEndSeconds) {
-    call.mic.tapTimer = setTimeout(endTalking, access.idleEndSeconds * 1000, true);
+    watchTapRecording(call, access.idleEndSeconds * 1000);
   }
   applyMic(call);
   if (!awaitSoloRelease) cue("listen");
   show(call);
   return true;
+}
+
+function watchTapRecording(call, limitMs) {
+  let sendAt = call.mic.heldAt + limitMs;
+  const hardStop = sendAt + TAP_GRACE_MS;
+  const { attempt } = call;
+  function sample() {
+    const now = performance.now();
+    if (streamLevel("mic") > MIC_SPEECH_LEVEL) {
+      sendAt = Math.min(hardStop, Math.max(sendAt, now + TAP_PAUSE_MS));
+    }
+    if (now < sendAt) {
+      call.mic.tapTimer = setTimeout(sample, Math.min(100, sendAt - now));
+      return;
+    }
+    const turn = release(call, true);
+    if (turn) {
+      turn.tapReplyTimer = setTimeout(() => {
+        if (!attempt.signal.aborted && call.turn === turn && unfinished(turn)) {
+          stopCall("Call ended because Sidekick didn't reply. Tap to start again.");
+        }
+      }, TAP_REPLY_WAIT_MS);
+    }
+    step(call);
+  }
+  // Listen just before the limit so a brief gap between words doesn't end the turn.
+  call.mic.tapTimer = setTimeout(sample, Math.max(0, limitMs - TAP_PAUSE_MS));
 }
 
 export function endTalking(commit) {
@@ -1659,7 +1690,7 @@ function release(call, commit) {
     Object.assign(turn, { stopped: true, owes: true, phase: "settling" });
     captureTurnFrame(call, turn);
     call.commits.push(turn);
-  } else {
-    drop(call, turn);
+    return turn;
   }
+  drop(call, turn);
 }

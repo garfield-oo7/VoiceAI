@@ -1,6 +1,7 @@
 import { LiveDelegation } from "./delegation.js";
 
 export const LIVE_MODEL = "gpt-live-1.1";
+export const MIC_SPEECH_LEVEL = 0.018;
 
 export function effectiveOptions(options, ownerBeta, visual) {
   if (!ownerBeta) return options;
@@ -110,7 +111,7 @@ export class LiveSession {
     const wasSilenced = this.silenced;
     const wasWaiting = this.waiting;
     this.measured = Number.isFinite(mic) && Number.isFinite(remote);
-    if (mic > 0.018) this.micAt = now;
+    if (mic > MIC_SPEECH_LEVEL) this.micAt = now;
     if (remote > 0.009) this.remoteAt = now;
     this.hearing = now - this.micAt < 300;
     if (this.silenced && now - Math.max(this.remoteAt, this.stopAt) >= QUIET_MS) this.silenced = false;
