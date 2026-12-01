@@ -5,7 +5,7 @@ import { renderVoicePill, selectedOptions } from "../settings.js";
 import { amendTurn, openConversation, recordTurn } from "../store.js";
 import { addFrameThumb, addTranscript, clearAnswerChips, removeLiveRow, renderHistory } from "../ui.js";
 import { finishSpeech, followSpeech, heardWords, inboundAudio, listenSpeech, renderSpeech, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
-import { cue, measureLevel, render, setStatus, startLevels, stopLevels } from "./stage.js";
+import { cue, measureLevel, remoteLevel, render, setStatus, startLevels, stopLevels } from "./stage.js";
 import { runTool } from "./tools.js";
 import {
   audioUnlock, currentCall, EVENT, hasSettings, ITEM, openMic, openPeer, plain, plainError, playSpeaker, refreshSoundOutputs, refuseVoice,
@@ -499,20 +499,24 @@ async function watchPlaybackEnd(call, output) {
   const peer = call.peer;
   const current = () => currentCall === call && call.peer === peer && call.output === output;
   let lastAudio = performance.now();
-  let previousEnergy;
+  let previousEnergy, sampledAt = lastAudio;
   while (current()) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
     if (!current()) return;
     const stats = await inboundAudio(peer);
     if (!current()) return;
+    const now = performance.now();
     const energy = stats?.totalAudioEnergy;
+    const level = stats?.audioLevel ?? (energy === undefined ? remoteLevel() : undefined);
+    // Use the same -60 dB silence floor as the level meter. Cumulative energy integrates squared amplitude in seconds.
     let playing;
-    if (typeof energy === "number") playing = energy !== previousEnergy;
-    else if (typeof stats?.audioLevel === "number") playing = stats.audioLevel > 0.001;
+    if (typeof energy === "number") playing = previousEnergy === undefined || energy - previousEnergy > 1e-6 * (now - sampledAt) / 1000;
+    else if (typeof level === "number") playing = level > 0.001;
     else playing = peer.getReceivers?.().some(({ track }) => track?.kind === "audio" && track.readyState === "live" && !track.muted);
     previousEnergy = energy;
-    if (playing) lastAudio = performance.now();
-    if (performance.now() - lastAudio >= 5000) {
+    sampledAt = now;
+    if (playing) lastAudio = now;
+    if (now - lastAudio >= 5000) {
       handleEvent(call, { type: EVENT.playbackStopped, response_id: output.responseId });
       step(call);
       return;
