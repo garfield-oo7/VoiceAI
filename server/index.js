@@ -5,73 +5,22 @@ import { fileURLToPath } from "node:url";
 import { authRouter, frameToken, guard, ownerOnly, requirePrincipal, resolvePrincipal } from "./auth.js";
 import library from "./library.js";
 import createRouter from "./create.js";
-import lookupRouter, { WEB_SEARCH_TOOL, readOutput } from "./lookup.js";
+import lookupRouter from "./lookup.js";
 import booksRouter, { makeBook } from "./books.js";
 import { stillOpen } from "./guests.js";
 import { BRIEF_SCHEMA } from "./book/brief.js";
 import { CONTENT_RULE } from "./book/openai.js";
 import { getJob } from "./book/store.js";
 import { CREATE_JSON_LIMIT } from "../site/lib/create.mjs";
-import { FALLBACK_MODEL, pacingInstructions, realtimeAudio, realtimeOptions } from "../site/lib/realtime-options.mjs";
+import { FALLBACK_MODEL, realtimeAudio, realtimeOptions } from "../site/lib/realtime-options.mjs";
+import {
+  CHAT_INSTRUCTIONS, CHAT_ROUNDS, INSTRUCTIONS, LOOKUP_TOOL, MEMORY_TOOL, OPENAI_API, TEXT_FALLBACK_MODEL, TEXT_MODEL,
+  WEATHER_TOOL, WEB_SEARCH_TOOL, chatInput, chatMessages, readOutput, rejectedModel, voiceInstructions,
+} from "../site/lib/assistant.mjs";
 
-const CLIENT_SECRETS_URL = "https://api.openai.com/v1/realtime/client_secrets";
-const RESPONSES_URL = "https://api.openai.com/v1/responses";
+const CLIENT_SECRETS_URL = OPENAI_API + "/realtime/client_secrets";
+const RESPONSES_URL = OPENAI_API + "/responses";
 const FORECAST_URL = "https://api-open.data.gov.sg/v2/real-time/api/two-hr-forecast";
-const TEXT_MODEL = "gpt-6-luna";
-const TEXT_FALLBACK_MODEL = "gpt-6.1-terra";
-const CHAT_TURNS = 20;
-const CHAT_ROUNDS = 3;
-const CHAT_TEXT_LENGTH = 4000;
-const CHAT_IMAGE_LENGTH = "data:image/jpeg;base64,".length + 4 * Math.ceil(1_000_000 / 3);
-const INSTRUCTIONS = [
-  "You are Sidekick, a warm personal assistant. Keep your answers under three sentences.",
-  "You are also a great Singapore guide: landmarks, the weather, and next stops.",
-  "Mention the camera or scene only if an image was sent with the current user turn. Do not use older images to describe the current scene.",
-  "If the user asks what they are looking at and the current turn has no image, say exactly: Turn on the camera and I'll take a look. Then stop.",
-  "Help low-vision and elderly travellers by reading signs and hawker menus aloud from the image.",
-  "Say when text is unclear. Reply in the user's language, including English, Mandarin, Malay, and Tamil. Be Singlish-friendly.",
-].join(" ");
-const CHAT_INSTRUCTIONS = " Search the web for anything current or factual that may have changed, such as news, opening hours, events, prices or the history of a place. Use plain text with line breaks and no markdown.";
-const VOICE_INSTRUCTIONS = " For anything current or factual that may have changed, such as news, opening hours, events, prices or the history of a place, call lookup_current_info. Before you call it, always say a short preamble such as \"Let me check.\" Then answer from its result in one or two sentences, and you may name the source. If it returns an error, say you couldn't check right now.";
-
-const TOOLS = [
-  {
-    type: "function",
-    name: "get_weather",
-    description: "Get the current two-hour weather forecast for an area in Singapore.",
-    parameters: {
-      type: "object",
-      properties: { area: { type: "string", description: "A Singapore area, such as Bedok or City." } },
-      required: ["area"],
-      additionalProperties: false,
-    },
-  },
-  {
-    type: "function",
-    name: "save_memory",
-    description: "When the user asks to save a memory, add a photo from the current camera view to their scrapbook.",
-    parameters: {
-      type: "object",
-      properties: {
-        label: { type: "string", description: "A short title for this memory." },
-        caption: { type: "string", description: "One short sentence about the moment." },
-      },
-      required: ["label", "caption"],
-      additionalProperties: false,
-    },
-  },
-  {
-    type: "function",
-    name: "lookup_current_info",
-    description: "Look up current or changeable facts on the web: news, opening hours, events, prices, the history of a place.",
-    parameters: {
-      type: "object",
-      properties: { query: { type: "string", description: "A short, specific search question, with the place and date if relevant." } },
-      required: ["query"],
-      additionalProperties: false,
-    },
-  },
-];
 const CREATE_BOOK_TOOL = {
   type: "function",
   name: "create_book",
@@ -94,8 +43,7 @@ const ASK_TOOL = {
     additionalProperties: false,
   },
 };
-TOOLS.push(CREATE_BOOK_TOOL);
-const [weatherTool, memoryTool] = TOOLS;
+const TOOLS = [WEATHER_TOOL, MEMORY_TOOL, LOOKUP_TOOL, CREATE_BOOK_TOOL];
 
 /** How Sidekick runs the book interview, from the quick look at the uploads. Typed chat uses ask_question; voice asks out loud. */
 function interviewInstructions(look, { voice = false } = {}) {
@@ -157,11 +105,6 @@ app.use(express.static(fileURLToPath(new URL("../web/", import.meta.url))));
 app.use("/library", library);
 app.use(requirePrincipal);
 
-/** The live session's instructions: the server is their only composer, at the start and on a mid-call update. */
-function voiceInstructions(options) {
-  return INSTRUCTIONS + VOICE_INSTRUCTIONS + pacingInstructions + options.languageInstruction;
-}
-
 async function mintClientSecret(model, apiKey, options, env) {
   const response = await fetch(CLIENT_SECRETS_URL, {
     method: "POST",
@@ -183,16 +126,6 @@ async function mintClientSecret(model, apiKey, options, env) {
     signal: AbortSignal.any([AbortSignal.timeout(12_000), ...(env.signal ? [env.signal] : [])]),
   });
   return { ok: response.ok, status: response.status, body: await response.json() };
-}
-
-function rejectedModel({ status, body }) {
-  const { code, param, message = "" } = body.error ?? {};
-  return code === "model_not_found" || (
-    (status === 400 || status === 404) && (
-      param === "model" || param === "session.model" ||
-      (/\bmodel\b/i.test(message) && /not found|does not exist|not supported|unsupported|invalid|do not have access/i.test(message))
-    )
-  );
 }
 
 /** OpenAI refused a guest's own key: the page asks for it again. */
@@ -285,7 +218,7 @@ async function requestText(model, apiKey, instructions, input, tools, toolChoice
 
 async function runChatTool(name, args, { interview, confirmed, principal }) {
   if (!args) return { error: "The arguments were not valid JSON." };
-  if (name === weatherTool.name) return getWeather(args.area);
+  if (name === WEATHER_TOOL.name) return getWeather(args.area);
   if (name === ASK_TOOL.name) return { error: "Ask one short question, with two to four short options." };
   if (name !== CREATE_BOOK_TOOL.name || !interview) return { error: "Unknown tool" };
   if (!confirmed) return { error: "First show the \"Here's what I'll make\" summary with ask_question and confirm: true, and wait for the user to say yes." };
@@ -307,20 +240,12 @@ app.get("/api/chat/interview/:id", async (req, res) => {
 
 app.post("/api/chat", express.json({ limit: "2mb" }), stillOpen, async (req, res) => {
   res.set("Cache-Control", "no-store");
-  const { turns, image, language, book } = req.body ?? {};
-  if (!Array.isArray(turns) || !turns.length || turns.length > CHAT_TURNS ||
-      turns.at(-1)?.role !== "user" || turns.some((turn) =>
-        !["user", "assistant"].includes(turn?.role) || typeof turn.text !== "string" ||
-        !turn.text.trim() || turn.text.length > CHAT_TEXT_LENGTH
-      )) {
-    return res.status(400).json({ error: "A conversation ending with a user message is required." });
-  }
+  const { book } = req.body ?? {};
+  const parsed = chatInput(req.body);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  const { turns, image, language } = parsed;
   if (book !== undefined && typeof book?.id !== "string") {
     return res.status(400).json({ error: "book must be { id }." });
-  }
-  if (image !== undefined && (typeof image !== "string" || image.length > CHAT_IMAGE_LENGTH ||
-      !/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(image))) {
-    return res.status(400).json({ error: "The camera attachment must be a JPEG." });
   }
   const { env } = req.principal;
   const apiKey = env.OPENAI_API_KEY?.trim();
@@ -329,14 +254,8 @@ app.post("/api/chat", express.json({ limit: "2mb" }), stillOpen, async (req, res
   const options = realtimeOptions({ language });
   const interview = await interviewFor(book?.id, req.principal);
   const instructions = INSTRUCTIONS + options.languageInstruction + CHAT_INSTRUCTIONS + (interview ? interviewInstructions(interview.look) : "");
-  const input = turns.map(({ role, text }) => ({ role, content: text }));
-  if (image) {
-    input.at(-1).content = [
-      { type: "input_text", text: turns.at(-1).text },
-      { type: "input_image", image_url: image, detail: "auto" },
-    ];
-  }
-  const tools = [WEB_SEARCH_TOOL, weatherTool, ...(image ? [memoryTool] : []), ...(interview ? [ASK_TOOL, CREATE_BOOK_TOOL] : [])];
+  const input = chatMessages(turns, image);
+  const tools = [WEB_SEARCH_TOOL, WEATHER_TOOL, ...(image ? [MEMORY_TOOL] : []), ...(interview ? [ASK_TOOL, CREATE_BOOK_TOOL] : [])];
   const mode = interview ? { interview: true } : {};
   let made = null;
   const disconnect = new AbortController();
@@ -364,7 +283,7 @@ app.post("/api/chat", express.json({ limit: "2mb" }), stillOpen, async (req, res
         try {
           args = JSON.parse(call.arguments);
         } catch {}
-        if (call.name === memoryTool.name && image && args) {
+        if (call.name === MEMORY_TOOL.name && image && args) {
           const memory = { label: clean(args.label, 120), caption: clean(args.caption, 400), time: new Date().toISOString() };
           signal.throwIfAborted();
           // A guest's memories stay in their tab; only the owner's go to the trip folder.
@@ -377,11 +296,11 @@ app.post("/api/chat", express.json({ limit: "2mb" }), stillOpen, async (req, res
         }
         let output;
         try {
-          output = made && call.name !== weatherTool.name
+          output = made && call.name !== WEATHER_TOOL.name
             ? { error: "The book is already being made. Tell the user in one short sentence." }
             : await runChatTool(call.name, args, { interview, confirmed: turns.at(-2)?.confirm === true, principal: req.principal });
         } catch {
-          output = { error: call.name === weatherTool.name ? "Weather forecast unavailable" : "Tool failed" };
+          output = { error: call.name === WEATHER_TOOL.name ? "Weather forecast unavailable" : "Tool failed" };
         }
         if (output.book) made = output.book;
         input.push({ type: "function_call_output", call_id: call.call_id, output: JSON.stringify(output) });
