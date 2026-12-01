@@ -111,11 +111,12 @@ Set these under Sidekick → More actions → Settings → Environment variables
 | --- | --- | --- |
 | `OPENAI_API_KEY` | yes, secret | pays for every visitor |
 | `OPEN_UNTIL` | yes | when the open week ends, such as `2026-12-09T00:00:00+08:00`. Unset or past: the Site says the week has ended and spends nothing |
+| `VISITOR_SECRET` | yes, secret | random, set once before the first visitor and never changed: it keys the visitor ids the page keeps chats under, so a new value forgets every visitor's saved chats |
 | `OPENAI_REALTIME_MODEL` | no | `gpt-realtime-2.1` |
 
 The daily limits per person and for everyone live in [site/worker/open-week.ts](site/worker/open-week.ts), counted per Singapore day in D1 (migrations `site/drizzle/0001_*.sql` and `0002_*.sql`). When OpenAI answers that the project's spend limit is reached, the Site says the week is paused and asks OpenAI again only after 10 minutes.
 
-The worker opens each voice call itself ([site/worker/calls.ts](site/worker/calls.ts)). The page sends its WebRTC offer to `/session` and gets back only the SDP answer, never an OpenAI credential. Each call is recorded in D1 with the time it is paid until. It is paid 30 seconds when it starts and 30 more each time the page reports in, never more than a minute ahead. The worker hangs a call up once that time passes, today's voice time runs out, or the week closes or pauses. A visitor's calls at once all draw on the same voice time. Sites has no Cron Trigger, so the worker looks for such calls on every request it serves. With no requests at all, OpenAI still ends a call after 60 minutes, so the worst case for voice is the everyone `sessions` cap times 60 minutes (30 hours a day).
+The worker opens each voice call itself ([site/worker/calls.ts](site/worker/calls.ts)). The page sends its WebRTC offer to `/session` and gets back only the SDP answer, never an OpenAI credential. Each call is recorded in D1 with the time it is paid until. It is paid 30 seconds when it starts and 30 more each time the page reports in, never more than a minute ahead. The worker hangs a call up once that time passes, today's voice time runs out, or the week closes or pauses. A visitor's calls at once all draw on the same voice time. Sites has no Cron Trigger, so the worker looks for such calls on every request it serves. With no requests at all, OpenAI still ends a call after 60 minutes, so the worst case for voice is the everyone `sessions` cap times 60 minutes (150 hours a day).
 
 After each publish, check:
 
