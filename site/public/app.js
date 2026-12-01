@@ -15,7 +15,7 @@ import {
   stopSidekick, suspendCall, warmCall,
 } from "./live/call.js";
 import { connectSettings } from "./settings.js";
-import { connectStage, retakeScreen, setStatus } from "./live/stage.js";
+import { connectStage, render, retakeScreen, setStatus } from "./live/stage.js";
 import { currentCall, refreshSoundOutputs } from "./live/transport.js";
 
 const callButton = document.querySelector("#call");
@@ -64,7 +64,13 @@ screenshotInput.addEventListener("change", () => {
   screenshotInput.value = "";
   screenshotCallSignal = null;
 });
-connectSettings({ changed: applySettings });
+connectSettings({
+  changed: applySettings,
+  shortcutsChanged() {
+    endTalking(false);
+    render(currentCall);
+  },
+});
 connectStage({ startCall, stopCall, beginTalking, endTalking, stopSidekick, setMuted });
 
 document.querySelector("#wordmark").textContent = BRAND;

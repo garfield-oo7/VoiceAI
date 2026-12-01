@@ -981,7 +981,7 @@ export async function startCall() {
     asked: options,
     options: { ...options },
     link: "connecting",
-    mic: { ptt: options.pushToTalk, held: false, heldAt: 0, userMuted: false, echoGuard: false, guardedItems: new Set() },
+    mic: { ptt: options.pushToTalk, held: false, heldAt: 0, awaitingSoloRelease: false, userMuted: false, echoGuard: false, guardedItems: new Set() },
     micStream: null,
     /** The newest mic request: only its stream is kept (callMic). */
     micRequest: null,
@@ -1227,7 +1227,7 @@ function unlink(call, { lost = false, suspend = false } = {}) {
     stopTracks(call.micStream);
     call.micStream = null;
   }
-  Object.assign(call.mic, { held: false, echoGuard: false, guardedItems: new Set() });
+  Object.assign(call.mic, { held: false, awaitingSoloRelease: false, echoGuard: false, guardedItems: new Set() });
   speaker.muted = false;
   takeOptions(call);
   show(call);
@@ -1292,7 +1292,7 @@ export function resumeCall() {
  */
 export function sendTyped(call, record, row) {
   // Speech held on the talk key goes in first, so the typed turn's reply answers both.
-  if (call.mic.held) release(call, true);
+  if (call.mic.held) release(call, !call.mic.awaitingSoloRelease);
   drop(call, call.heard);
   // The typed turn's reply answers everything before it: a greeting or resume still waiting is not needed.
   call.queue = call.queue.filter(({ origin }) => origin !== "greeting" && origin !== "resume");
@@ -1303,15 +1303,15 @@ export function sendTyped(call, record, row) {
   step(call);
 }
 
-/** Push to talk: a press is explicit, so it is accepted at once and stops whatever was playing. */
-export function beginTalking() {
+/** A modifier can still become a chord. Buffer its audio, but accept the turn only after solo release. */
+export function beginTalking({ awaitSoloRelease = false } = {}) {
   const call = currentCall;
   if (!call?.mic.ptt || call.link !== "live" || call.mic.held) return false;
   if (!send(call, { type: EVENT.clearInput })) return false;
-  accept(call, newTurn(call, "ptt"));
-  Object.assign(call.mic, { held: true, heldAt: performance.now() });
+  if (!awaitSoloRelease) accept(call, newTurn(call, "ptt"));
+  Object.assign(call.mic, { held: true, heldAt: performance.now(), awaitingSoloRelease: awaitSoloRelease });
   applyMic(call);
-  cue("listen");
+  if (!awaitSoloRelease) cue("listen");
   show(call);
   return true;
 }
@@ -1325,13 +1325,17 @@ export function endTalking(commit) {
 
 /** Let go of the talk key: the speech is committed and owes its reply, or (too short, or not committed) dropped. */
 function release(call, commit) {
-  call.mic.held = false;
+  const { awaitingSoloRelease } = call.mic;
+  Object.assign(call.mic, { held: false, awaitingSoloRelease: false });
   applyMic(call);
-  const turn = call.turn;
   if (!commit || performance.now() - call.mic.heldAt < 200) {
     send(call, { type: EVENT.clearInput });
-    drop(call, turn);
-  } else if (send(call, { type: EVENT.commitInput })) {
+    if (!awaitingSoloRelease) drop(call, call.turn);
+    return;
+  }
+  if (awaitingSoloRelease) accept(call, newTurn(call, "ptt"));
+  const turn = call.turn;
+  if (send(call, { type: EVENT.commitInput })) {
     // Released: the reply is owed now, without waiting for the caption.
     Object.assign(turn, { stopped: true, owes: true, phase: "settling" });
     captureTurnFrame(call, turn);

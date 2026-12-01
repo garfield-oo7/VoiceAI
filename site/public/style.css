@@ -501,6 +501,10 @@ h1, h2, h3, p { margin: 0; }
 .pace-settings { display: flex; align-items: center; gap: .35rem; color: var(--muted); font-size: .75rem; }
 .interrupt-setting { display: flex; align-items: center; gap: .45rem; min-height: 32px; margin: .3rem .2rem 0; font-size: .84rem; }
 .voice-menu .interrupt-setting input { width: auto; min-height: auto; accent-color: var(--mint); }
+.shortcut-settings { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: .35rem .5rem; margin-block: .65rem; font-size: .84rem; }
+.shortcut-settings > button { min-height: 34px; padding: .3rem .5rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--surface); color: var(--ink); font: inherit; }
+.shortcut-settings > button:hover { background: var(--raised); }
+#gesture-options { grid-column: span 2; }
 .pace-settings button { white-space: nowrap; color: var(--ink); }
 .mic[data-hold="true"] { touch-action: none; user-select: none; }
 .end-call { min-height: 36px; flex: none; padding: .3rem .8rem; border: 1px solid var(--error-line); border-radius: 999px; background: transparent; color: var(--error-ink); font-size: .8rem; font-weight: 700; }
