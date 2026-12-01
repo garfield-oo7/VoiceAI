@@ -30,6 +30,8 @@ const hooks = {};
 let liveBeta;
 export function connectSettings({ changed, shortcutsChanged }) {
   Object.assign(hooks, { changed, shortcutsChanged });
+  voiceShortcuts = shortcutsForHost();
+  if (!access.voiceRelay) setupGestures();
   if (signedInAs === "owner" && access.liveBeta === true && !access.voiceRelay) {
     const label = document.createElement("label");
     label.className = "interrupt-setting";
@@ -101,10 +103,16 @@ allowInterrupt.addEventListener("change", () => {
   changed();
 });
 
-export let voiceShortcuts = loadShortcuts();
+let savedShortcuts = loadShortcuts();
+export let voiceShortcuts = savedShortcuts;
+function shortcutsForHost() {
+  return access.voiceRelay ? Object.freeze({ ...savedShortcuts, mode: "hold" }) : savedShortcuts;
+}
+
 function setShortcut(name, value) {
-  voiceShortcuts = { ...voiceShortcuts, [name]: value };
-  saveShortcuts(voiceShortcuts);
+  savedShortcuts = { ...savedShortcuts, [name]: value };
+  voiceShortcuts = shortcutsForHost();
+  saveShortcuts(savedShortcuts);
   hooks.shortcutsChanged?.();
 }
 
@@ -155,17 +163,21 @@ function setupRecorder(name) {
 setupRecorder("talk");
 setupRecorder("mute");
 
-const gestures = document.querySelectorAll("#gesture-options button");
-function showGesture() {
-  for (const button of gestures) button.setAttribute("aria-pressed", String(button.value === voiceShortcuts.mode));
+function setupGestures() {
+  const gestures = document.querySelectorAll("#gesture-options button");
+  function showGesture() {
+    for (const button of gestures) button.setAttribute("aria-pressed", String(button.value === voiceShortcuts.mode));
+  }
+  for (const button of gestures) {
+    button.addEventListener("click", () => {
+      if (voiceShortcuts.mode !== button.value) setShortcut("mode", button.value);
+      showGesture();
+    });
+  }
+  showGesture();
+  document.querySelector("#gesture-label").hidden = false;
+  document.querySelector("#gesture-options").hidden = false;
 }
-for (const button of gestures) {
-  button.addEventListener("click", () => {
-    if (voiceShortcuts.mode !== button.value) setShortcut("mode", button.value);
-    showGesture();
-  });
-}
-showGesture();
 
 /** Every option a voice call is started (or reconnected) with, as selected now. */
 export function selectedOptions(visual = false) {
