@@ -356,7 +356,7 @@ export function amendTurn(session, turn, text) {
   saveHistory();
 }
 
-export function recordTurn(session, role, text, { sources, attachments: shared, book, confirm } = {}) {
+export function recordTurn(session, role, text, { sources, attachments: shared, book, confirm, before } = {}) {
   if (!session || !text?.trim()) return;
   const turn = {
     role, text: text.trim(), at: Date.now(),
@@ -366,7 +366,9 @@ export function recordTurn(session, role, text, { sources, attachments: shared, 
     ...(confirm === true ? { confirm } : {}),
   };
   if (!sessions.includes(session)) sessions.unshift(session);
-  session.turns.push(turn);
+  const next = before ? session.turns.indexOf(before) : -1;
+  if (next < 0) session.turns.push(turn);
+  else session.turns.splice(next, 0, turn);
   if (!session.title && role === "user") session.title = turn.text.slice(0, 40);
   saveHistory();
   return turn;

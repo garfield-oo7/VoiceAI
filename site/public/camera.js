@@ -1,5 +1,6 @@
 import { api } from "./auth.js";
 import { API, JPEG_PREFIX, demo, stopTracks } from "./shared.js";
+import { fitScreenJpeg } from "./live/screen.js";
 
 const POLL_INTERVAL_MS = 1_000;
 /** A XIAO image older than this is called out: the board has stopped sending, so Sidekick sees the past. */
@@ -24,11 +25,33 @@ const seeingText = document.querySelector("#camera-seeing-text");
 const seeingSource = document.querySelector("#camera-seeing-source");
 const canvas = document.createElement("canvas");
 const context = canvas.getContext("2d");
-const mobileCamera = navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+const ios = /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
   (navigator.maxTouchPoints > 1 && /Macintosh/i.test(navigator.userAgent));
+const mobileCamera = ios || navigator.userAgentData?.mobile || /Android/i.test(navigator.userAgent);
+
+const screenChoice = document.querySelector('.source input[value="screen"]');
+const screenShortcut = document.querySelector("#share-screen");
+const screenChip = document.querySelector("#screen-chip");
+const screenStatus = document.querySelector("#screen-status");
+const screenHandle = "sidekick-screen";
+try {
+  navigator.mediaDevices?.setCaptureHandleConfig?.({ handle: screenHandle, permittedOrigins: [location.origin] });
+} catch { /* Embedded pages can lack permission to publish a capture handle. */ }
+// iOS keeps the screenshot picker until app-switch capture is verified on a device.
+const canShareScreen = !ios && typeof navigator.mediaDevices?.getDisplayMedia === "function";
+screenChoice.closest("label").hidden = screenShortcut.hidden = !canShareScreen;
 
 export let camera = null;
 export let cameraRequested = false;
+export let visualActive = false;
+export const visualChanges = new EventTarget();
+function updateVisualSource() {
+  // XIAO stays selected between polls once it has supplied its first image.
+  const active = Boolean(camera?.hasImage || (!camera?.failed && camera?.stream?.getVideoTracks().some(t => t.readyState === "live")));
+  if (active === visualActive || (!active && camera?.opening)) return;
+  visualActive = active;
+  visualChanges.dispatchEvent(new Event("change"));
+}
 let cameraAccessGranted = false;
 let cameraDeviceId = "";
 let preferredFacing = "";
@@ -43,7 +66,8 @@ export function showCameraMessage(message, canStart = false) {
   const enabled = demo || cameraRequested;
   cameraPanel.hidden = !enabled;
   cameraToggle.setAttribute("aria-pressed", String(enabled));
-  cameraToggle.setAttribute("aria-label", enabled ? "Turn off camera" : "Turn on camera");
+  const stopLabel = camera?.source === "screen" ? "Stop sharing your screen" : "Turn off camera";
+  cameraToggle.setAttribute("aria-label", enabled ? stopLabel : "Turn on camera");
   cameraToggle.title = cameraToggle.getAttribute("aria-label");
   cameraToggle.disabled = demo;
   cameraStart.hidden = !enabled || !message;
@@ -51,6 +75,7 @@ export function showCameraMessage(message, canStart = false) {
   flipCamera.hidden = !demo && camera?.source !== "phone";
   flipCamera.disabled = demo || Boolean(message) || (!mobileCamera && cameraDevice.options.length < 3);
   renderSeeing();
+  updateVisualSource();
 }
 
 /** The "Sidekick can see" badge on the preview: shown while a picture is there to send, with its source and age. */
@@ -113,6 +138,8 @@ export async function updateCamera(retry = false) {
       camera.facing === facing && !(retry && camera.failed)) return;
 
   clearTimeout(camera?.timer);
+  camera?.frames?.abort();
+  screenChip.hidden = true;
   stopTracks(camera?.stream);
   video.srcObject = null;
   video.hidden = true;
@@ -120,8 +147,12 @@ export async function updateCamera(retry = false) {
   image.removeAttribute("src");
   cameraDevice.hidden = source !== "phone" || cameraDevice.options.length < 3;
 
-  const preview = { source, usePhone, deviceId, facing };
+  const preview = { source, usePhone, deviceId, facing, opening: Boolean(source) };
   camera = preview;
+  if (source === "screen") {
+    await openScreen(preview);
+    return;
+  }
   if (source === "xiao") {
     showCameraMessage("Waiting for the XIAO camera…");
     pollImage(preview);
@@ -140,9 +171,16 @@ export async function updateCamera(retry = false) {
       stopTracks(stream);
       return;
     }
+    preview.opening = false;
     preview.stream = stream;
     cameraAccessGranted = true;
     const track = stream.getVideoTracks()[0];
+    track.addEventListener("ended", () => {
+      if (camera !== preview) return;
+      preview.opening = false;
+      preview.failed = true;
+      showCameraMessage("Camera disconnected. Tap to retry.", true);
+    });
     const facing = track.getSettings().facingMode;
     const frontCamera = facing === "user" || (!facing && /FaceTime HD Camera|\bfront camera\b/i.test(track.label));
     video.classList.toggle("is-mirrored", frontCamera);
@@ -164,10 +202,114 @@ export async function updateCamera(retry = false) {
       void updateCamera();
       return;
     }
+    preview.opening = false;
     preview.failed = true;
     const blocked = error.name === "NotAllowedError" || error.name === "SecurityError";
     showCameraMessage(blocked ? "Camera blocked. Allow it in your browser settings." : "Camera unavailable. Tap to retry.", true);
   }
+}
+
+function screenPause(track) {
+  if (track.getCaptureHandle?.()?.handle === screenHandle ||
+      (track.getSettings().displaySurface === "browser" && track.label.includes(document.title))) {
+    return "Screen sharing paused. Choose a tab other than Sidekick.";
+  }
+  if (track.muted || track.readyState !== "live") return "Screen sharing paused. The shared view is unavailable.";
+  return "";
+}
+
+function refreshScreen(preview, switched = false) {
+  if (camera !== preview || !preview.track) return;
+  const pause = screenPause(preview.track);
+  if (pause === preview.pause && !switched) return;
+  preview.frames?.abort();
+  preview.frames = pause ? null : new AbortController();
+  preview.pause = pause;
+  video.hidden = Boolean(pause);
+  screenChip.hidden = false;
+  screenStatus.textContent = pause || "Sidekick can see your screen";
+  showCameraMessage("");
+}
+
+async function openScreen(preview) {
+  showCameraMessage("Choose a tab, window or screen…");
+  try {
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      video: true, audio: false, selfBrowserSurface: "exclude",
+    });
+    if (camera !== preview) return stopTracks(stream);
+    preview.opening = false;
+    preview.stream = stream;
+    const [track] = stream.getVideoTracks();
+    preview.track = track;
+    if (!track || track.readyState === "ended") return stopScreen();
+    track.addEventListener("ended", () => { if (camera === preview) stopScreen(); });
+    track.addEventListener("mute", () => refreshScreen(preview));
+    track.addEventListener("unmute", () => refreshScreen(preview));
+    track.addEventListener("capturehandlechange", () => refreshScreen(preview, true));
+    video.classList.remove("is-mirrored");
+    video.srcObject = stream;
+    refreshScreen(preview);
+    await video.play();
+  } catch {
+    if (camera !== preview) return;
+    preview.frames?.abort();
+    stopTracks(preview.stream);
+    video.srcObject = null;
+    video.hidden = screenChip.hidden = true;
+    preview.track = null;
+    preview.opening = false;
+    preview.failed = true;
+    showCameraMessage("Screen sharing didn’t start. Choose a screen or share a screenshot.", true);
+  }
+}
+
+export function stopScreen() {
+  if (camera?.source !== "screen") return;
+  cameraRequested = false;
+  document.querySelector('input[name="camera"][value="phone"]').checked = true;
+  void updateCamera();
+}
+
+export function screenFrameSignal() {
+  if (camera?.source !== "screen") return null;
+  refreshScreen(camera);
+  return camera.frames?.signal;
+}
+
+export function screenJpeg(source, width, height, budget) {
+  return fitScreenJpeg(width, height, budget, (w, h) => {
+    canvas.width = w;
+    canvas.height = h;
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, w, h);
+    context.drawImage(source, 0, 0, w, h);
+    return canvas.toDataURL("image/jpeg", 0.82);
+  });
+}
+
+// grabFrame can stall in a background tab. Fall back to the playing video and close any late bitmap.
+export async function captureScreenFrame(budget, signal) {
+  if (!signal || signal.aborted) return null;
+  const track = camera.track;
+  if (globalThis.ImageCapture?.prototype.grabFrame) {
+    let timer, expired = false, bitmap;
+    try {
+      const grab = new ImageCapture(track).grabFrame().then(frame => {
+        if (!expired) return frame;
+        frame.close();
+      });
+      bitmap = await Promise.race([grab, new Promise(resolve => { timer = setTimeout(resolve, 500); })]);
+      if (bitmap && signal === screenFrameSignal()) return screenJpeg(bitmap, bitmap.width, bitmap.height, budget);
+    } catch { /* The browser may implement grabFrame only for cameras. */ }
+    finally {
+      expired = true;
+      clearTimeout(timer);
+      bitmap?.close();
+    }
+  }
+  if (signal !== screenFrameSignal() || video.readyState < 2) return null;
+  return screenJpeg(video, video.videoWidth, video.videoHeight, budget);
 }
 
 async function openDeviceCamera(preview) {
@@ -198,12 +340,15 @@ function pollImage(preview) {
   };
   image.onload = () => {
     if (camera !== preview) return;
+    preview.opening = false;
+    preview.hasImage = true;
     image.hidden = false;
     showCameraMessage("");
     preview.timer = setTimeout(poll, POLL_INTERVAL_MS);
   };
   image.onerror = () => {
     if (camera !== preview) return;
+    preview.opening = false;
     image.hidden = true;
     showCameraMessage("Waiting for the XIAO camera…");
     preview.timer = setTimeout(poll, POLL_INTERVAL_MS);
@@ -212,7 +357,7 @@ function pollImage(preview) {
 }
 
 export function captureFrame(maxImageLength = Infinity) {
-  if (!camera) return null;
+  if (!camera || camera.source === "screen") return null;
   const isPhone = camera.source === "phone";
   const source = isPhone ? video : image;
   const width = isPhone ? video.videoWidth : image.naturalWidth;
@@ -235,13 +380,21 @@ export function startCamera() {
 
 /** Stop the preview and its polling, as the page goes away. */
 export function releaseCamera() {
+  stopScreen();
   clearTimeout(camera?.timer);
   stopTracks(camera?.stream);
   camera = null;
+  updateVisualSource();
 }
 
+screenShortcut.addEventListener("click", () => {
+  screenChoice.checked = true;
+  startCamera();
+});
+document.querySelector("#stop-screen").addEventListener("click", stopScreen);
 cameraStart.addEventListener("click", startCamera);
 cameraToggle.addEventListener("click", () => {
+  if (camera?.source === "screen") return stopScreen();
   cameraRequested = !cameraRequested;
   void updateCamera(true);
 });

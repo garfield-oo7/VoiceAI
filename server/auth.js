@@ -166,7 +166,7 @@ export function frameToken(req, res, next) {
 export const authRouter = Router();
 
 authRouter.get("/me", (req, res) => {
-  res.set("Cache-Control", "no-store").json({ kind: req.principal?.kind ?? null });
+  res.set("Cache-Control", "no-store").json({ kind: req.principal?.kind ?? null, liveBeta: req.principal?.kind === "owner" });
 });
 
 /** Proves a key with one free call: true, false when OpenAI refuses it, or throws when OpenAI can't be reached. */
@@ -252,5 +252,5 @@ authRouter.post("/owner", express.json({ limit: "1kb" }), (req, res) => {
   res.cookie(OWNER_COOKIE, ownerToken(), {
     httpOnly: true, sameSite: "lax", secure: req.secure, path: "/", maxAge: OWNER_DAYS * 86_400_000,
   });
-  res.json({ kind: "owner" });
+  res.json({ kind: "owner", liveBeta: true });
 });

@@ -115,3 +115,16 @@ export async function runTool(call, turn, item) {
     return { error: "Tool failed" };
   }
 }
+
+/** Only the functions advertised to this Live session can execute on its behalf. */
+export function runLiveTool(call, task, item) {
+  if (!["get_weather", "lookup_current_info"].includes(item.name) &&
+      !(item.name === "create_book" && call.liveBook && call.liveBook === call.conversation.book?.id)) {
+    return { error: "Unknown tool" };
+  }
+  if (item.name === "create_book") {
+    if (!call.interview.confirmed) return { error: "Speak the book summary and wait for the user's confirmation first." };
+    call.interview.confirmed = false;
+  }
+  return runTool(call, task, item);
+}

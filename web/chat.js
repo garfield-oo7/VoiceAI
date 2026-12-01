@@ -247,9 +247,15 @@ export function setTextStatus(text = "", state = "idle") {
   textStatus.dataset.state = state;
 }
 
+let pinnedComposer = null;
+
 export function updateSendButton() {
   sendButton.disabled = demo || Boolean(textRequest) ||
     (!message.value.trim() && !attachments.some(({ state }) => state !== "failed"));
+  if (pinnedComposer) {
+    if (pinnedComposer.input.value !== message.value) pinnedComposer.input.value = message.value;
+    pinnedComposer.send.disabled = sendButton.disabled;
+  }
 }
 
 /** The call this conversation's typed turns go to: a live one, or one reconnecting (they wait for it, then are spoken). */
@@ -357,12 +363,32 @@ export async function sendText(text) {
 
 message.addEventListener("input", updateSendButton);
 message.addEventListener("input", stirCall);
-message.addEventListener("keydown", (event) => {
+function sendOnEnter(event) {
   if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
   if (matchMedia("(pointer: coarse)").matches) return;
   event.preventDefault();
-  if (!sendButton.disabled) composer.requestSubmit();
-});
+  if (!sendButton.disabled) event.currentTarget.form.requestSubmit();
+}
+message.addEventListener("keydown", sendOnEnter);
+
+/** Both windows edit the same draft. Only actual edits reset the call's standby timer. */
+export function attachPinnedComposer(form, signal) {
+  const input = form.querySelector("textarea");
+  input.maxLength = message.maxLength;
+  pinnedComposer = { input, send: form.querySelector("button") };
+  updateSendButton();
+  input.addEventListener("input", () => {
+    message.value = input.value;
+    updateSendButton();
+    stirCall();
+  }, { signal });
+  input.addEventListener("keydown", sendOnEnter, { signal });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (!sendButton.disabled) composer.requestSubmit();
+  }, { signal });
+  signal.addEventListener("abort", () => { pinnedComposer = null; }, { once: true });
+}
 composer.addEventListener("submit", (event) => {
   event.preventDefault();
   if (!sendButton.disabled) void sendText(message.value.trim());

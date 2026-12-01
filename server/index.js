@@ -12,6 +12,7 @@ import { BRIEF_SCHEMA } from "./book/brief.js";
 import { CONTENT_RULE } from "./book/openai.js";
 import { getJob } from "./book/store.js";
 import { CREATE_JSON_LIMIT } from "../site/lib/create.mjs";
+import { negotiateLive } from "./live-session.js";
 import { FALLBACK_MODEL, realtimeAudio, realtimeOptions } from "../site/lib/realtime-options.mjs";
 import {
   CHAT_INSTRUCTIONS, CHAT_ROUNDS, INSTRUCTIONS, LOOKUP_TOOL, MEMORY_TOOL, OPENAI_API, TEXT_FALLBACK_MODEL, TEXT_MODEL,
@@ -136,6 +137,13 @@ function keyRejected(res) {
 app.post("/session", express.json(), stillOpen, async (req, res) => {
   res.set("Cache-Control", "no-store");
   const { env } = req.principal;
+  if (req.body?.kind === "live") {
+    const result = await negotiateLive(req.principal, req.body, async id => {
+      const book = await interviewFor(id, req.principal);
+      return book && { instructions: interviewInstructions(book.look, { voice: true }), tool: CREATE_BOOK_TOOL };
+    });
+    return res.status(result.status).json(result.body);
+  }
   const apiKey = env.OPENAI_API_KEY?.trim();
   if (!apiKey) {
     return res.status(503).json({ error: "OPENAI_API_KEY not set" });

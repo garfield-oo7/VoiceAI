@@ -29,9 +29,8 @@ const transcriptPanel = document.querySelector("#transcript-panel");
 const announcer = document.querySelector("#announcer");
 const welcome = document.querySelector("#welcome");
 const stage = document.querySelector(".stage");
-const callViews = document.querySelector("#call-views");
-const captionsToggle = document.querySelector("#captions-toggle");
-const transcriptToggle = document.querySelector("#transcript-toggle");
+const callSharing = document.querySelector("#call-sharing");
+const screenshotStatus = document.querySelector("#screenshot-status");
 const sidebar = document.querySelector("#sidebar");
 const openSidebar = document.querySelector("#open-sidebar");
 const closeSidebar = document.querySelector("#close-sidebar");
@@ -132,10 +131,7 @@ export function addTranscript(role, text, { lines, id, append = false, partial =
   return line.parentElement;
 }
 
-/**
- * The camera view a user turn sent, under its text. Camera images stay private: only Share to Library publishes one.
- * `source` is "phone" or "xiao".
- */
+/** Show the image used for this turn. Share to Library publishes these same JPEG bytes. */
 export function addFrameThumb(row, image, source) {
   if (!row || row.querySelector(".turn-frame")) return;
   const frame = document.createElement("div");
@@ -174,36 +170,16 @@ export function removeLiveRow(lines, id) {
   renderTranscriptState();
 }
 
-/** During a call the stage shows the last two rows as captions, or every row when the transcript is open. */
-const CAPTIONS_KEY = "sidekick.captions";
-let captionsOn = true;
-try {
-  captionsOn = localStorage.getItem(CAPTIONS_KEY) !== "off";
-} catch {}
-let transcriptOpen = false;
-
 export function renderCallView() {
   const live = Boolean(currentCall);
-  if (!live) transcriptOpen = false;
-  const view = live && !transcriptOpen ? "captions" : "transcript";
-  // A view change (opening the transcript, or the call ending) shows the newest line.
-  if (stage.dataset.view !== view) requestAnimationFrame(() => { transcriptPanel.scrollTop = transcriptPanel.scrollHeight; });
-  stage.dataset.view = view;
-  stage.dataset.captions = captionsOn ? "on" : "off";
-  callViews.hidden = !live;
-  captionsToggle.setAttribute("aria-pressed", String(captionsOn));
-  transcriptToggle.setAttribute("aria-pressed", String(transcriptOpen));
+  if (stage.hasAttribute("data-in-call") !== live) {
+    stage.toggleAttribute("data-in-call", live);
+    requestAnimationFrame(() => { transcriptPanel.scrollTop = transcriptPanel.scrollHeight; });
+  }
+  callSharing.hidden = !live;
+  const screenshotMessage = currentCall?.screenshotMessage || "";
+  if (screenshotStatus.textContent !== screenshotMessage) screenshotStatus.textContent = screenshotMessage;
 }
-
-captionsToggle.addEventListener("click", () => {
-  captionsOn = !captionsOn;
-  try { localStorage.setItem(CAPTIONS_KEY, captionsOn ? "on" : "off"); } catch {}
-  renderCallView();
-});
-transcriptToggle.addEventListener("click", () => {
-  transcriptOpen = !transcriptOpen;
-  renderCallView();
-});
 
 /** What a turn shows under its text: attachments, sources, a book card, and (live only) answer chips. */
 function turnDetails({ attachments: shared, sources, book, options, confirm, interview }, { live = false } = {}) {

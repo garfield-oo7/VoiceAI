@@ -1,0 +1,243 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { setTimeout as wait } from "node:timers/promises";
+
+// Exercise the production call controller, transport, settings menu and camera hooks without opening devices or sockets.
+class Element extends EventTarget {
+  constructor() {
+    super();
+    this.children = [];
+    this.dataset = {};
+    this.attrs = new Map();
+    this.style = { setProperty() {} };
+    this.classList = { toggle() {} };
+    this.options = [];
+    this.hidden = true;
+    this.textContent = "";
+  }
+  get ownerDocument() { return document; }
+  getContext() { return {}; }
+  closest() { return this; }
+  before() {}
+  after() {}
+  querySelector(s) { return element(s); }
+  querySelectorAll() { return []; }
+  getAttribute(k) { return this.attrs.get(k); }
+  setAttribute(k, v) { this.attrs.set(k, v); }
+  removeAttribute(k) { this.attrs.delete(k); }
+  hasAttribute(k) { return this.attrs.has(k); }
+  toggleAttribute(k, v) { if (v) this.attrs.set(k, ""); else this.attrs.delete(k); }
+  append(...items) {
+    for (const item of items) {
+      this.children.push(item);
+      if (item instanceof Element) item.parentElement = this;
+    }
+  }
+  replaceChildren(...items) { this.children = []; this.append(...items); }
+  async play() { this.paused = false; }
+  pause() { this.paused = true; }
+}
+const elements = new Map();
+function element(s) {
+  if (!elements.has(s)) elements.set(s, new Element());
+  return elements.get(s);
+}
+function storage() {
+  const map = new Map();
+  return { getItem: k => map.get(k) ?? null, setItem: (k, v) => map.set(k, v), removeItem: k => map.delete(k) };
+}
+class Track extends EventTarget {
+  readyState = "live";
+  stop() { this.readyState = "ended"; }
+  getSettings() { return {}; }
+}
+function stream(video = false) {
+  const track = new Track();
+  return { getAudioTracks: () => video ? [] : [track], getVideoTracks: () => video ? [track] : [], getTracks: () => [track] };
+}
+
+const peers = [];
+class Peer extends EventTarget {
+  iceGatheringState = "complete";
+  connectionState = "new";
+  constructor() { super(); peers.push(this); }
+  addTransceiver() { return { sender: { replaceTrack: async track => { this.mic = track; } } }; }
+  createDataChannel() {
+    return this.channel = { readyState: "connecting", sent: [],
+      send(text) { this.sent.push(JSON.parse(text)); },
+      close() { this.readyState = "closed"; },
+    };
+  }
+  async createOffer() { return { sdp: "initial SDP" }; }
+  async setLocalDescription() { this.localDescription = { sdp: "gathered SDP" }; }
+  async setRemoteDescription({ sdp }) {
+    this.connectionState = "connected";
+    this.channel.readyState = "open";
+    this.channel.onopen();
+    if (sdp !== "live answer") return;
+    this.event({ type: "session.started", session: { id: "live_test", model: "gpt-live-1.1" } });
+  }
+  event(e) { this.channel.onmessage({ data: JSON.stringify(e) }); }
+  close() { this.connectionState = "closed"; }
+}
+
+async function until(condition) {
+  for (let i = 0; i < 150; i++) {
+    if (condition()) return;
+    await wait(20);
+  }
+  assert.ok(condition(), "timed out waiting for call transition");
+}
+
+test("camera switch drains Live, queues typing, silently replays both ways and preserves mute", async t => {
+  globalThis.location = new URL("http://localhost/");
+  globalThis.window = Object.assign(new EventTarget(), { RTCPeerConnection: Peer, requestAnimationFrame: () => 1, cancelAnimationFrame() {} });
+  globalThis.document = Object.assign(new Element(), { defaultView: window, title: "Sidekick",
+    createElement: () => new Element(), visibilityState: "hidden" });
+  globalThis.matchMedia = () => new Element();
+  globalThis.IntersectionObserver = class {};
+  globalThis.Option = Element;
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.AudioContext = class {
+    state = "running";
+    resume() {}
+    async close() {}
+    createMediaStreamSource() { return { connect() {} }; }
+    createAnalyser() { return { getFloatTimeDomainData(samples) { samples.fill(0); }, disconnect() {} }; }
+  };
+  globalThis.RTCPeerConnection = Peer;
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
+    onLine: true, userAgent: "Test", mediaDevices: Object.assign(new EventTarget(), {
+      getUserMedia: async ({ video }) => stream(Boolean(video)), enumerateDevices: async () => [],
+    }),
+  } });
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage() });
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: storage() });
+  let toggle;
+  element("#allow-interrupt").before = label => { toggle = label.children[0]; };
+  let principal = "owner";
+  const offers = [];
+  const forecasts = [];
+  const lookups = [];
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith("api/auth/me")) return Response.json({ kind: principal, liveBeta: principal === "owner", voiceRelay: principal === "visitor" });
+    if (String(url).endsWith("session")) {
+      const body = JSON.parse(init.body);
+      offers.push(body);
+      if (body.kind === "live") {
+        assert.ok(peers.at(-1).mic);
+        assert.equal(body.sdp, "gathered SDP");
+        return Response.json({ kind: "live", call: "live_test", sdp: "live answer" });
+      }
+      return Response.json({ value: "mock" });
+    }
+    if (String(url) === "api/lookup") {
+      lookups.push(JSON.parse(init.body));
+      return Response.json({ answer: "Open today", sources: [{ title: "Opening hours", url: "https://example.org/hours" }] });
+    }
+    if (String(url).startsWith("weather?")) {
+      forecasts.push(new URL(url, location.href).searchParams.get("area"));
+      return Response.json({ forecast: "Showers" });
+    }
+    if (String(url).endsWith("/realtime/calls")) return new Response("Realtime answer");
+    throw Error("Unexpected request " + url);
+  };
+  const auth = await import("../web/auth.js");
+  await auth.gate();
+  const settings = await import("../web/settings.js");
+  const transport = await import("../web/live/transport.js");
+  const call = await import("../web/live/call.js");
+  const camera = await import("../web/camera.js");
+  const store = await import("../web/store.js");
+  store.connectStore({ kind: "guest", renderMemories() {}, renderHistory() {} });
+  call.connectCall({ shareWithCall() {} });
+  settings.connectSettings({ changed: call.applySettings });
+  t.after(() => call.stopCall());
+  assert.equal(settings.selectedOptions().model, "gpt-realtime-2.1");
+  toggle.checked = true;
+  toggle.dispatchEvent(new Event("change"));
+  assert.equal(localStorage.getItem("sidekick.liveBeta"), "true");
+  await call.startCall();
+  const active = transport.currentCall;
+  assert.equal(active.link, "live");
+  const first = peers[0];
+  const question = store.recordTurn(active.conversation, "user", "Weather?");
+  call.sendTyped(active, question, new Element());
+  assert.deepEqual(first.channel.sent.map(e => e.type), ["response.item.create", "response.create"]);
+  assert.deepEqual(first.channel.sent[0].item.content, [{ type: "input_text", text: "Weather?" }]);
+  const backend = event => first.event({ type: "response.event", event });
+  backend({ type: "response.created", response: { id: "weather" } });
+  backend({ type: "response.output_item.done", response_id: "weather",
+    item: { type: "function_call", name: "get_weather", call_id: "forecast", arguments: '{"area":"Bedok"}' } });
+  backend({ type: "response.completed", response: { id: "weather" } });
+  await until(() => first.channel.sent.length === 4);
+  assert.deepEqual(forecasts, ["Bedok"]);
+  assert.deepEqual(JSON.parse(first.channel.sent[2].item.output), { forecast: "Showers" });
+  assert.equal(first.channel.sent[3].type, "response.create");
+  backend({ type: "response.created", response: { id: "continue" } });
+  backend({ type: "response.completed", response: { id: "continue" } });
+  backend({ type: "response.created", response: { id: "lookup" } });
+  backend({ type: "response.output_item.done", response_id: "lookup",
+    item: { type: "function_call", name: "lookup_current_info", call_id: "hours", arguments: '{"query":"Market hours"}' } });
+  backend({ type: "response.completed", response: { id: "lookup" } });
+  await until(() => first.channel.sent.length === 6);
+  assert.deepEqual(lookups, [{ query: "Market hours" }]);
+  assert.deepEqual(JSON.parse(first.channel.sent[4].item.output), { answer: "Open today", sources: ["Opening hours"] });
+  backend({ type: "response.created", response: { id: "answer" } });
+  backend({ type: "response.completed", response: { id: "answer" } });
+  first.event({ type: "session.input_transcript.delta", delta: "I'm in ", start_ms: 0 });
+  first.event({ type: "error", error: { message: "temporary error" } });
+  assert.equal(element("#status").textContent, "temporary error");
+  first.event({ type: "session.input_transcript.delta", delta: "Bedok.", start_ms: 1 });
+  assert.notEqual(element("#status").textContent, "temporary error");
+  active.live.sample({ mic: 0, remote: 0.1, audible: true });
+  first.event({ type: "session.output_transcript.delta", delta: "Got it.", start_ms: 1 });
+  assert.equal(active.conversation.turns.at(-1).sources[0].url, "https://example.org/hours");
+  call.setMuted(true);
+  element('input[name="camera"]:checked').value = "phone";
+  camera.startCamera();
+  await until(() => first.channel.sent.some(e => e.type === "session.close"));
+  assert.equal(peers.length, 1);
+  assert.equal(element("#status").textContent, "Switching…");
+  const record = store.recordTurn(active.conversation, "user", "Read that sign.");
+  call.sendTyped(active, record, new Element());
+  first.event({ type: "session.closed", usage: { seconds: 2 } });
+  await until(() => active.link === "live" && active.options.model === "gpt-realtime-2.1");
+  assert.equal(first.connectionState, "closed");
+  assert.equal(active.mic.userMuted, true);
+  const rt = peers[1];
+  const items = rt.channel.sent.filter(e => e.type === "conversation.item.create");
+  assert.deepEqual(items.map(e => e.item.content[0].text), ["Weather?", "I'm in Bedok.", "Got it.", "Read that sign."]);
+  assert.equal(rt.channel.sent.filter(e => e.type === "response.create").length, 1);
+  rt.event({ type: "response.created", response: { id: "r" } });
+  rt.event({ type: "response.done", response: { id: "r", status: "completed", output: [] } });
+  camera.releaseCamera();
+  await until(() => active.link === "live" && active.options.model === "gpt-live-1.1");
+  assert.deepEqual(offers.at(-1).history.map(r => r.text), items.map(e => e.item.content[0].text));
+  assert.equal(offers.at(-1).greeting, false);
+  assert.deepEqual(peers.at(-1).channel.sent.map(e => e.type), ["session.input_audio.mute"]);
+  const suspended = peers.at(-1);
+  call.suspendCall();
+  assert.equal(suspended.channel.sent.at(-1).type, "session.close");
+  assert.equal(suspended.mic.readyState, "ended");
+  assert.equal(suspended.channel.readyState, "closed");
+  assert.equal(suspended.connectionState, "closed");
+  call.resumeCall();
+  await until(() => active.link === "live");
+  assert.equal(active.peer, peers.at(-1));
+  assert.equal(active.peer.connectionState, "connected");
+  call.stopCall();
+  peers.at(-1).event({ type: "session.closed" });
+  await until(() => peers.at(-1).connectionState === "closed");
+  // Same synced frontend, same browser storage, authenticated as a Site visitor.
+  principal = "visitor";
+  await auth.gate();
+  const siteAuth = await import("../site/public/auth.js");
+  await siteAuth.gate();
+  const siteSettings = await import("../site/public/settings.js");
+  const inserted = [];
+  element("#allow-interrupt").before = label => inserted.push(label);
+  siteSettings.connectSettings({ changed() {} });
+  assert.deepEqual(inserted, []);
+  assert.equal(siteSettings.selectedOptions().model, "gpt-realtime-2.1");
+});

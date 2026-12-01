@@ -1,22 +1,22 @@
 import { access, gate, leaving, signOut } from "./auth.js";
 import { setupLibrary } from "./library.js";
 import { BRAND, demo } from "./shared.js";
-import { releaseCamera, showCameraMessage, startCamera, updateCamera, cameraRequested } from "./camera.js";
+import { releaseCamera, stopScreen, showCameraMessage, startCamera, updateCamera, cameraRequested } from "./camera.js";
 import { activeConversation, closeConversation, connectStore, forgetDevice } from "./store.js";
 import {
   addTranscript, connectUi, renderHistory, renderMemories, renderTranscriptState, selectedSession, setSidebar, showChat,
   showConversation, syncHistoryView,
 } from "./ui.js";
 import {
-  attachments, cancelText, dropAttachments, sendText, setTextStatus, shareWithCall, textRequest, updateSendButton,
+  attachPinnedComposer, attachments, cancelText, dropAttachments, sendText, setTextStatus, shareWithCall, textRequest, updateSendButton,
 } from "./chat.js";
 import {
-  applySettings, beginTalking, connectCall, endTalking, linkLost, resumeCall, setMuted, startCall, stopCall,
+  applySettings, attachScreenshot, beginTalking, connectCall, endTalking, linkLost, resumeCall, setMuted, startCall, stopCall,
   stopSidekick, suspendCall, warmCall,
 } from "./live/call.js";
 import { connectSettings } from "./settings.js";
-import { connectStage, retakeScreen, setStatus } from "./live/stage.js";
-import { refreshSoundOutputs } from "./live/transport.js";
+import { closePinnedOrb, connectStage, render, retakeScreen, setStatus } from "./live/stage.js";
+import { currentCall, refreshSoundOutputs } from "./live/transport.js";
 
 const callButton = document.querySelector("#call");
 const message = document.querySelector("#message");
@@ -54,8 +54,24 @@ connectUi({
   resetConversation,
 });
 connectCall({ shareWithCall });
-connectSettings({ changed: applySettings });
-connectStage({ startCall, stopCall, beginTalking, endTalking, stopSidekick, setMuted });
+const screenshotInput = document.querySelector("#screenshot-input");
+let screenshotCallSignal = null;
+screenshotInput.addEventListener("click", () => { screenshotCallSignal = currentCall?.abort.signal; });
+screenshotInput.addEventListener("change", () => {
+  if (!screenshotCallSignal || screenshotCallSignal === currentCall?.abort.signal) {
+    attachScreenshot(currentCall, screenshotInput.files[0]);
+  }
+  screenshotInput.value = "";
+  screenshotCallSignal = null;
+});
+connectSettings({
+  changed: applySettings,
+  shortcutsChanged() {
+    endTalking(false);
+    render(currentCall);
+  },
+});
+connectStage({ startCall, stopCall, beginTalking, endTalking, stopSidekick, setMuted, stopScreen, attachPinnedComposer });
 
 document.querySelector("#wordmark").textContent = BRAND;
 document.querySelector("#chat-wordmark").textContent = BRAND;
@@ -63,6 +79,7 @@ document.querySelector("#chat-wordmark").textContent = BRAND;
 // The page's only lifecycle listeners. Into the back-forward cache, a call is suspended and resumes on return;
 // leaving for good ends it. Last, a guest's session hears it may be leaving.
 window.addEventListener("pagehide", (event) => {
+  closePinnedOrb();
   if (event.persisted) suspendCall();
   else stopCall();
   cancelText();

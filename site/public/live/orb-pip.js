@@ -1,0 +1,109 @@
+/** Document PiP can also ship in other Chromium products. The orb is offered on the supported desktops. */
+export function canPinSidekick(host) {
+  if (typeof host.documentPictureInPicture?.requestWindow !== "function") return false;
+  const { userAgent: ua, userAgentData, maxTouchPoints } = host.navigator;
+  if (userAgentData?.mobile || /Android|Mobile|iPad|iPhone|iPod/i.test(ua) ||
+      (maxTouchPoints > 1 && /Macintosh/.test(ua))) return false;
+  const firefox = /Firefox\/(\d+)/.exec(ua);
+  if (firefox) return Number(firefox[1]) >= 151;
+  if (userAgentData?.brands?.length) {
+    return userAgentData.brands.some(({ brand }) => brand === "Google Chrome" || brand === "Microsoft Edge");
+  }
+  return /(?:Chrome|Edg)\//.test(ua) && !/OPR\/|Vivaldi\/|SamsungBrowser\//.test(ua);
+}
+
+/** A request can settle after hangup or navigation. Only the current request may attach to the call. */
+export function createOrbPip(api, mount) {
+  let current = null;
+
+  function close() {
+    const entry = current;
+    current = null;
+    entry?.lifetime.abort();
+    entry?.win?.close();
+  }
+
+  async function open() {
+    if (current) {
+      current.win?.focus();
+      return;
+    }
+    const entry = current = { lifetime: new AbortController(), win: null, view: null };
+    try {
+      const win = await api.requestWindow({ width: 340, height: 240 });
+      if (current !== entry) return win.close();
+      entry.win = win;
+      win.addEventListener("pagehide", () => {
+        if (current === entry) current = null;
+        entry.lifetime.abort();
+      }, { once: true });
+      entry.view = mount(win, entry.lifetime.signal);
+    } catch (error) {
+      if (current !== entry) return;
+      close();
+      throw error;
+    }
+  }
+
+  return { open, close, get view() { return current?.view; } };
+}
+
+/** Create the controls in the new document. The opener keeps the call, draft, theme and screen capture. */
+export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachComposer, toggleMute, end, stopScreen }) {
+  const doc = win.document;
+  doc.title = "Sidekick";
+  doc.documentElement.lang = document.documentElement.lang;
+  const sheet = doc.createElement("link");
+  sheet.rel = "stylesheet";
+  sheet.href = new URL("./orb.css", import.meta.url).href;
+  doc.head.append(sheet);
+  doc.body.className = "pinned";
+  doc.body.innerHTML = `<main>
+    <header><div><strong>Sidekick</strong><span role="status"></span></div></header>
+    <div class="captions" aria-label="Conversation" hidden></div>
+    <div class="controls"><button type="button" class="mute">Mute</button><button type="button" class="end">End call</button></div>
+    <div class="sharing" hidden><span role="status"></span><button type="button">Stop sharing</button></div>
+    <form><textarea rows="1" aria-label="Message" placeholder="Ask Sidekick"></textarea><button type="submit">Send</button></form>
+  </main>`;
+  const root = doc.querySelector("main");
+  const orb = doc.importNode(document.querySelector("#voice-orb"), true);
+  root.querySelector("header").prepend(orb);
+  const mute = root.querySelector(".mute");
+  mute.addEventListener("click", toggleMute, { signal });
+  root.querySelector(".end").addEventListener("click", end, { signal });
+  root.querySelector(".sharing button").addEventListener("click", stopScreen, { signal });
+  attachOrb(orb, signal);
+  signal.addEventListener("abort", attachVoiceKeys(win), { once: true });
+  attachComposer(root.querySelector("form"), signal);
+
+  const chip = document.querySelector("#screen-chip");
+  const sharing = root.querySelector(".sharing");
+  const sharingStatus = sharing.querySelector("span");
+  function syncPage() {
+    doc.documentElement.dataset.theme = document.documentElement.dataset.theme;
+    sharing.hidden = chip.hidden;
+    const text = chip.querySelector("[role=status]").textContent;
+    if (sharingStatus.textContent !== text) sharingStatus.textContent = text;
+  }
+  const observer = new MutationObserver(syncPage);
+  observer.observe(document.documentElement, { attributeFilter: ["data-theme"] });
+  observer.observe(chip, { subtree: true, attributeFilter: ["hidden"], childList: true });
+  const transcript = document.querySelector("#transcript");
+  const captions = root.querySelector(".captions");
+  function syncCaptions() {
+    const rows = transcript.querySelectorAll(":scope > li:nth-last-child(-n + 2)");
+    captions.textContent = Array.from(rows, row =>
+      row.querySelector(".speaker-label").textContent + ": " + row.querySelector("p").textContent
+    ).join("\n");
+    captions.hidden = !rows.length;
+    captions.scrollTop = captions.scrollHeight;
+  }
+  const captionObserver = new MutationObserver(syncCaptions);
+  captionObserver.observe(transcript, { subtree: true, childList: true, characterData: true });
+  signal.addEventListener("abort", () => captionObserver.disconnect(), { once: true });
+  syncCaptions();
+  signal.addEventListener("abort", () => observer.disconnect(), { once: true });
+  syncPage();
+  orb.focus();
+  return { root, orb, mute, status: root.querySelector("header [role=status]") };
+}

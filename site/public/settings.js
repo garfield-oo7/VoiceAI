@@ -1,4 +1,8 @@
+import { access, signedInAs } from "./auth.js";
+import { effectiveOptions, LIVE_MODEL } from "./live/live-session.js";
 import { currentCall } from "./live/transport.js";
+
+import { DEFAULT_SHORTCUTS, keyLabel, loadShortcuts, recordableKey, saveShortcuts, soloKey } from "./live/shortcuts.js";
 
 const VOICES = {
   marin: "Marin (warm)", cedar: "Cedar (deep)", alloy: "Alloy", ash: "Ash", ballad: "Ballad",
@@ -22,8 +26,23 @@ const voiceSheet = matchMedia("(max-width: 699px)");
 
 /** The live call's reaction to a change, which app.js registers at boot, so settings never import the call. */
 const hooks = {};
-export function connectSettings({ changed }) {
-  Object.assign(hooks, { changed });
+let liveBeta;
+export function connectSettings({ changed, shortcutsChanged }) {
+  Object.assign(hooks, { changed, shortcutsChanged });
+  if (signedInAs === "owner" && access.liveBeta === true && !access.voiceRelay) {
+    const label = document.createElement("label");
+    label.className = "interrupt-setting";
+    liveBeta = document.createElement("input");
+    liveBeta.type = "checkbox";
+    liveBeta.id = "live-beta";
+    try { liveBeta.checked = localStorage.getItem("sidekick.liveBeta") === "true"; } catch {}
+    label.append(liveBeta, " Live (beta)");
+    allowInterrupt.closest("label").before(label);
+    liveBeta.addEventListener("change", () => {
+      try { localStorage.setItem("sidekick.liveBeta", String(liveBeta.checked)); } catch {}
+      hooks.changed();
+    });
+  }
 }
 function changed() {
   renderVoicePill();
@@ -81,9 +100,75 @@ allowInterrupt.addEventListener("change", () => {
   changed();
 });
 
+export let voiceShortcuts = loadShortcuts();
+function setShortcut(name, value) {
+  voiceShortcuts = { ...voiceShortcuts, [name]: value };
+  saveShortcuts(voiceShortcuts);
+  hooks.shortcutsChanged?.();
+}
+
+function setupRecorder(name) {
+  const button = document.querySelector("#" + name + "-key");
+  const reset = document.querySelector("#" + name + "-key-reset");
+  let recording = false;
+  const down = new Set();
+  let candidate = null;
+  function finish() {
+    recording = false;
+    down.clear();
+    candidate = null;
+    button.textContent = keyLabel(voiceShortcuts[name]);
+  }
+  button.addEventListener("click", () => {
+    button.focus();
+    recording = true;
+    button.textContent = "Press a key…";
+  });
+  button.addEventListener("keydown", event => {
+    if (!recording) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Escape") return finish();
+    if (event.repeat) return;
+    down.add(event.code);
+    candidate = down.size === 1 && recordableKey(event.code) && soloKey(event)
+      ? { code: event.code, key: event.key } : null;
+  });
+  button.addEventListener("keyup", event => {
+    if (!recording) return;
+    event.preventDefault();
+    event.stopPropagation();
+    down.delete(event.code);
+    if (candidate?.code !== event.code) return;
+    setShortcut(name, candidate);
+    finish();
+  });
+  button.addEventListener("blur", finish);
+  window.addEventListener("blur", finish);
+  reset.addEventListener("click", () => {
+    setShortcut(name, DEFAULT_SHORTCUTS[name]);
+    finish();
+  });
+  finish();
+}
+setupRecorder("talk");
+setupRecorder("mute");
+
+const gestures = document.querySelectorAll("#gesture-options button");
+function showGesture() {
+  for (const button of gestures) button.setAttribute("aria-pressed", String(button.value === voiceShortcuts.mode));
+}
+for (const button of gestures) {
+  button.addEventListener("click", () => {
+    if (voiceShortcuts.mode !== button.value) setShortcut("mode", button.value);
+    showGesture();
+  });
+}
+showGesture();
+
 /** Every option a voice call is started (or reconnected) with, as selected now. */
-export function selectedOptions() {
-  return {
+export function selectedOptions(visual = false) {
+  return effectiveOptions({
     voice: selectedVoice(),
     model: TIERS[selectedTier()],
     language: selectedLanguage(),
@@ -91,7 +176,7 @@ export function selectedOptions() {
     mic: matchMedia("(pointer: coarse)").matches ? "near" : "far",
     pushToTalk: selectedTalkMode() === "pushToTalk",
     allowInterrupt: allowInterrupt.checked,
-  };
+  }, liveBeta?.checked && signedInAs === "owner" && access.liveBeta === true && !access.voiceRelay, visual);
 }
 
 /** The pill shows the live call's voice and tier (what the session really runs), or the selection when no call is live. */
@@ -100,7 +185,7 @@ export function renderVoicePill() {
   const voice = live?.voice ?? selectedVoice();
   const tier = live ? Object.keys(TIERS).find((name) => TIERS[name] === live.model) ?? selectedTier() : selectedTier();
   voiceName.textContent = (VOICES[voice] ?? voice).split(" ")[0];
-  voiceTier.textContent = "· " + tier;
+  voiceTier.textContent = "· " + (live?.model === LIVE_MODEL ? "Live" : tier);
   voiceHint.hidden = !currentCall?.relinkWanted;
 }
 renderVoicePill();

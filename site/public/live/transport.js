@@ -33,6 +33,7 @@ export const ITEM = {
   toolCall: "function_call",
   toolOutput: "function_call_output",
 };
+import { LIVE_MODEL } from "./live-session.js";
 import { access, api } from "../auth.js";
 import { API } from "../shared.js";
 
@@ -168,6 +169,7 @@ async function askSession(body, field, signal) {
     refuseVoice(answer.error);
     throw plain(answer.error, { final: true });
   }
+  if (body.kind === "live") throw plain(answer.error || "Could not start Live. Try again or turn off Live (beta).");
   // On the Site a 503 means Sidekick is unavailable for now: retrying would only ask again.
   if (response.status === 503 && access.voiceRelay) throw plain("Voice isn't available right now. Please try again later.", { final: true });
   throw plain(response.status === 503 ? "Voice isn't set up on this server yet." : "Sidekick couldn't start a voice session. Tap Retry.");
@@ -184,7 +186,7 @@ let warm = null;
 /** Mint a session ahead for `options`, unless a fresh one for them is already held or on its way. */
 export function warmSession(options) {
   // The Site opens each call itself from the page's offer, so there is nothing to make ahead.
-  if (voiceRefused || access.voiceRelay) return;
+  if (voiceRefused || access.voiceRelay || options.model === LIVE_MODEL) return;
   const key = JSON.stringify(options);
   if (warm?.key === key && Date.now() < warm.usableUntil) return;
   const entry = { key, usableUntil: Infinity, session: mintSession(options) };
@@ -209,9 +211,10 @@ export function hasSettings(event) {
   return event.type === EVENT.sessionUpdated || (event.type === EVENT.sessionCreated && Boolean(event.session?.tools?.length));
 }
 
-function settingsArrived(data) {
+function settingsArrived(data, live) {
   try {
-    return hasSettings(JSON.parse(data));
+    const event = JSON.parse(data);
+    return live ? event.type === "session.started" : hasSettings(event);
   } catch {
     return false;
   }
@@ -226,8 +229,28 @@ function settingsArrived(data) {
  * closes them. Resolves when the data channel opens; rejects (plain words via plainError) on any failure before that.
  * After that, a lost connection is reported once through `onLost`. Every handler ignores a peer that is no longer the call's.
  */
-export async function openPeer(call, { options, signal, onMessage, onTrack, onLost, onPaid, fresh = false }) {
-  const session = access.voiceRelay ? null : fresh ? mintSession(options, signal) : takeSession(options, signal);
+async function gatheredOffer(peer, signal) {
+  if (peer.iceGatheringState !== "complete") await new Promise((resolve, reject) => {
+    const finish = () => {
+      clearTimeout(timer);
+      peer.removeEventListener("icegatheringstatechange", changed);
+      signal.removeEventListener("abort", finish);
+      if (signal.aborted) reject(signal.reason);
+      else resolve();
+    };
+    const changed = () => { if (peer.iceGatheringState === "complete") finish(); };
+    const timer = setTimeout(finish, 2000);
+    peer.addEventListener("icegatheringstatechange", changed);
+    signal.addEventListener("abort", finish, { once: true });
+    if (signal.aborted) finish();
+  });
+  signal.throwIfAborted();
+  return peer.localDescription.sdp;
+}
+
+export async function openPeer(call, { options, signal, beforeLiveOffer, onMessage, onTrack, onLost, onPaid, fresh = false }) {
+  const live = !access.voiceRelay && options.model === LIVE_MODEL;
+  const session = live || access.voiceRelay ? null : fresh ? mintSession(options, signal) : takeSession(options, signal);
   // It is awaited only after the offer is made; this keeps an early failure from reading as unhandled meanwhile.
   session?.catch(() => {});
   const peer = new RTCPeerConnection();
@@ -238,13 +261,13 @@ export async function openPeer(call, { options, signal, onMessage, onTrack, onLo
   let open = false;
   let lost = false;
   // On the Site the call's settings are applied just after the channel opens: nothing goes before they are.
-  let configured = !access.voiceRelay;
+  let configured = !access.voiceRelay && !live;
   let ready = () => {};
   peer.ontrack = (event) => {
     if (current()) onTrack(event);
   };
   channel.onmessage = ({ data }) => {
-    if (!configured && settingsArrived(data)) {
+    if (!configured && settingsArrived(data, live)) {
       configured = true;
       ready();
     }
@@ -282,9 +305,17 @@ export async function openPeer(call, { options, signal, onMessage, onTrack, onLo
     const offer = await peer.createOffer();
     await peer.setLocalDescription(offer);
     let sdp;
-    if (access.voiceRelay) {
+    if (live) {
+      const sdpOffer = await gatheredOffer(peer, signal);
+      const context = await beforeLiveOffer();
       signal.throwIfAborted();
-      // Once sent, collect the call ID even if this attempt ends so its owner can hang it up.
+      if (!current()) throw new DOMException("The call ended", "AbortError");
+      const answer = await askSession({ ...options, ...context, kind: "live", sdp: sdpOffer }, "sdp", signal);
+      if (answer.kind !== "live" || !answer.call) throw plain("Invalid Live answer. Tap Retry.");
+      sdp = answer.sdp;
+    } else if (access.voiceRelay) {
+      signal.throwIfAborted();
+      // Collect the call ID even if this attempt ends so its owner can hang it up.
       const relayed = await askSession({ ...options, sdp: offer.sdp }, "sdp", AbortSignal.timeout(CONNECT_TIMEOUT_MS));
       onPaid?.(relayed);
       sdp = relayed.sdp;
