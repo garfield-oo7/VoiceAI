@@ -1,7 +1,7 @@
 import { api, requireSignIn } from "../auth.js";
 import { renderBook } from "../create/makers/storybook.js";
 
-await requireSignIn();
+const signedInAs = await requireSignIn();
 
 const POLL_MS = 2000;
 const STAGES = {
@@ -22,15 +22,31 @@ const reel = {
   download: find("reel-download"), player: find("reel-player"), video: find("reel-video"),
 };
 const id = new URLSearchParams(location.search).get("id");
+/** What each failed step left out of the book, in the reader's words. */
+const PARTS = { research: "research", audio: "narration", sheet: "pictures", art: "pictures", ambience: "sounds", music: "music" };
 let shown = false;
 let failures = 0;
+/** What Try again does: load the book again ("load"), or make its failed parts again ("make"). */
+let retryAction = null;
 
-function showMessage(title, text, { canRetry = false } = {}) {
+function showMessage(title, text, { retry: action = null } = {}) {
   find("message-title").textContent = title;
   find("message-text").textContent = text;
-  retry.hidden = !canRetry;
+  retryAction = action;
+  retry.hidden = !action;
   message.hidden = false;
   progress.hidden = true;
+}
+
+/**
+ * A book that is shown but has parts that failed says which, with Try again. Making them again spends the maker's
+ * OpenAI key, which a guest's reader tab does not hold, so a guest tries again from Sidekick.
+ */
+function showFailedParts(job) {
+  const parts = [...new Set(job.failures.map(({ kind }) => PARTS[kind]).filter(Boolean))];
+  const what = parts.length ? `Some ${parts.join(", ")} couldn't be made.` : "Some of this book couldn't be made.";
+  if (signedInAs === "guest") showMessage("Part of this book is missing", `${what} Try again from Sidekick.`);
+  else showMessage("Part of this book is missing", `${what} Try again to make the missing parts.`, { retry: "make" });
 }
 
 function showProgress(text, state = "working") {
@@ -77,7 +93,9 @@ function render(job) {
     showProgress(total ? `${step} · ${done} of ${total} done` : `${step}…`);
     return true;
   }
-  if (job.status === "ready") {
+  if (shown && job.failures?.length && job.status !== "draft") {
+    showFailedParts(job);
+  } else if (job.status === "ready") {
     progress.hidden = true;
   } else if (job.status === "failed") {
     if (shown) showProgress("Some of this book couldn't be made.", "failed");
@@ -107,7 +125,7 @@ async function poll() {
   } catch {
     failures++;
     if (!shown && failures === 1) {
-      showMessage("Couldn't load this book", "Check your connection and try again.", { canRetry: true });
+      showMessage("Couldn't load this book", "Check your connection and try again.", { retry: "load" });
       return;
     }
     showProgress("Lost the connection. Trying again…", "retrying");
@@ -139,10 +157,26 @@ reel.watch.addEventListener("click", () => {
 
 reel.player.addEventListener("close", () => reel.video.pause());
 
-retry.addEventListener("click", () => {
+retry.addEventListener("click", async () => {
   failures = 0;
   message.hidden = true;
-  showProgress("Loading…");
+  if (retryAction === "make") {
+    showProgress("Starting again…");
+    try {
+      const response = await api(`/api/books/${encodeURIComponent(id)}/make`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error);
+    } catch (error) {
+      showMessage("Couldn't start again", error.message || "Check your connection and try again.", { retry: "make" });
+      return;
+    }
+  } else {
+    showProgress("Loading…");
+  }
   void poll();
 });
 
