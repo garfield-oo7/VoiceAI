@@ -1338,6 +1338,7 @@ function settleLiveCaptions(call, live, final = false) {
 function receiveLive(call, live, data) {
   try {
     const event = JSON.parse(data);
+    if (call.live !== live && event.type !== "session.closed") return;
     const closing = live.phase === "closing";
     live.receive(event);
     if (event.type === "session.closed") {
@@ -1426,15 +1427,16 @@ function pause(signal, ms) {
  * of the mic.
  */
 function unlink(call, { lost = false, suspend = false } = {}) {
-  const { peer, channel } = call;
-  if (call.live) {
-    if (lost && call.live.phase !== "closed") {
-      console.warn("Live close unconfirmed", { session: call.live.session?.id });
-      if (call.live.waiting && !call.pendingText.length && !call.queue.length) call.queue.push(newTurn(call, "resume"));
+  const { peer, channel, live } = call;
+  const closeOnSuspend = suspend && channel?.readyState === "open" && (live?.phase === "active" || live?.phase === "closing");
+  if (live) {
+    if (lost && live.phase !== "closed") {
+      if (!closeOnSuspend) console.warn("Live close unconfirmed", { session: live.session?.id });
+      if (live.waiting && !call.pendingText.length && !call.queue.length) call.queue.push(newTurn(call, "resume"));
     }
-    settleLiveCaptions(call, call.live, true);
-    clearInterval(call.live.timer);
-    call.live.jobs.dispose();
+    settleLiveCaptions(call, live, true);
+    clearInterval(live.timer);
+    live.jobs.dispose();
     call.live = null;
   }
   call.attempt.abort();
@@ -1461,8 +1463,14 @@ function unlink(call, { lost = false, suspend = false } = {}) {
     relinkWanted: false, link: "reconnecting", peer: null, channel: null, sender: null, response: null, output: null,
     heard: null, notice: null, updating: null, items: new Map(), cancelled: new Set(), commits: [],
   });
-  channel?.close();
-  peer?.close();
+  if (closeOnSuspend) {
+    speaker.srcObject = null;
+    channel.onmessage = ({ data }) => receiveLive(call, live, data);
+    void closeLive(live).finally(() => { channel.close(); peer.close(); });
+  } else {
+    channel?.close();
+    peer?.close();
+  }
   clearTimeout(call.micResumeTimer);
   finishSpeech(call);
   if (suspend) {
