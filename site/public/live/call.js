@@ -266,7 +266,8 @@ export function stopSidekick() {
 /** Mute: the call stays up and nothing the mic hears reaches Sidekick. */
 export function setMuted(muted) {
   const call = currentCall;
-  if (!call || call.mic.ptt) return;
+  if (!call) return;
+  if (muted && call.mic.held) release(call, false);
   call.mic.userMuted = muted;
   applyMic(call);
   if (!muted) cue("listen");
@@ -1237,8 +1238,8 @@ function unlink(call, { lost = false, suspend = false } = {}) {
 function takeOptions(call) {
   call.asked = selectedOptions();
   call.options = { ...call.asked };
+  if (!call.mic.ptt && call.options.pushToTalk) call.mic.userMuted = false;
   call.mic.ptt = call.options.pushToTalk;
-  if (call.mic.ptt) call.mic.userMuted = false;
   call.pace = { msPerWeight: 48 / call.options.speed, msPerToken: SPEECH_MS_PER_TOKEN / call.options.speed };
   applyMic(call);
   renderVoicePill();
@@ -1306,7 +1307,7 @@ export function sendTyped(call, record, row) {
 /** A modifier can still become a chord. Buffer its audio, but accept the turn only after solo release. */
 export function beginTalking({ awaitSoloRelease = false } = {}) {
   const call = currentCall;
-  if (!call?.mic.ptt || call.link !== "live" || call.mic.held) return false;
+  if (!call?.mic.ptt || call.link !== "live" || call.mic.held || call.mic.userMuted) return false;
   if (!send(call, { type: EVENT.clearInput })) return false;
   if (!awaitSoloRelease) accept(call, newTurn(call, "ptt"));
   Object.assign(call.mic, { held: true, heldAt: performance.now(), awaitingSoloRelease: awaitSoloRelease });

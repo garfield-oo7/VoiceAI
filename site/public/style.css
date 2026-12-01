@@ -389,30 +389,6 @@ h1, h2, h3, p { margin: 0; }
   text-align: center;
 }
 .welcome h2 { font-size: clamp(1.55rem, 3.5vw, 2.15rem); font-weight: 620; letter-spacing: -.035em; }
-.voice-orb {
-  display: flex;
-  width: clamp(5rem, 20dvh, 10.5rem);
-  flex: none;
-  aspect-ratio: 1;
-  align-items: center;
-  justify-content: center;
-  gap: 5%;
-  border: 1px solid #baf5c65e;
-  border-radius: 50%;
-  background: radial-gradient(circle at 34% 27%, #83dba6, #327858 46%, #18392d 83%);
-  /* --level (0 to 1) is the live loudness of your voice or Sidekick's, set each frame by live/stage.js. */
-  --level: 0;
-  align-self: center;
-  box-shadow: 0 0 0 calc(var(--level) * 1.2rem) #5dbe8a26, 0 0 calc(2.6rem + var(--level) * 2rem) #5dbe8a35, inset 0 0 2rem #17352f44;
-  transform: scale(calc(1 + var(--level) * .08));
-}
-.voice-orb i { --gain: 1.3; width: 4%; height: 26%; border-radius: 999px; background: #dcffe9; opacity: .8; transform: scaleY(calc(.7 + var(--level) * var(--gain))); }
-.voice-orb i:nth-child(odd) { --gain: 1.8; height: 15%; }
-.voice-orb i:nth-child(3) { --gain: 1; height: 36%; }
-@media (prefers-reduced-motion: reduce) {
-  .voice-orb, .voice-orb i { box-shadow: 0 0 2.6rem #5dbe8a35, inset 0 0 2rem #17352f44; transform: none; }
-  .voice-orb i { box-shadow: none; }
-}
 /* The orb heads the welcome while it shows, then stays above the conversation, smaller, for the whole call. */
 .stage:has(> .welcome:not([hidden])) > .voice-orb { margin-top: auto; }
 .stage:has(> .welcome:not([hidden])) > .welcome { flex: 0 1 auto; margin-bottom: auto; padding-top: .9rem; }
