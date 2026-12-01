@@ -2,9 +2,6 @@ import { createHash, randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { GUESTS_DIR, forgetGuest, guestDir } from "./book/store.js";
 
-// Guest sessions: RAM only, so a restart ends them all, and every guest folder goes with them.
-await rm(GUESTS_DIR, { recursive: true, force: true });
-
 /**
  * What one OpenAI key may spend in a day of the owner's ElevenLabs key and this server's disk, however many sessions
  * it opens; and the most one upload may be.
@@ -34,6 +31,14 @@ const SALT = randomBytes(16);
  * a request's disk write; wipe waits for all of it before it removes the folder.
  */
 const guests = new Map();
+
+/**
+ * Guest sessions live in RAM only, so a restart ends them all: the server removes every guest folder when it starts.
+ * Only server start calls this, so a script or test can import this module without touching data/guests.
+ */
+export function clearGuestFolders() {
+  return rm(GUESTS_DIR, { recursive: true, force: true });
+}
 /** Spend for `day`: per key tag, and by every guest together. */
 const daily = { day: "", keys: new Map(), all: null };
 

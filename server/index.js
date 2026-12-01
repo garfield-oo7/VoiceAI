@@ -7,7 +7,7 @@ import library from "./library.js";
 import createRouter from "./create.js";
 import lookupRouter from "./lookup.js";
 import booksRouter, { makeBook } from "./books.js";
-import { stillOpen } from "./guests.js";
+import { clearGuestFolders, stillOpen } from "./guests.js";
 import { BRIEF_SCHEMA } from "./book/brief.js";
 import { CONTENT_RULE } from "./book/openai.js";
 import { getJob } from "./book/store.js";
@@ -414,6 +414,7 @@ app.use((error, req, res, next) => {
   res.status(status).json({ error: status < 500 ? "Invalid request" : "Server error" });
 });
 
+await clearGuestFolders();
 app.listen(port, "0.0.0.0", () => {
   console.log(`Sidekick is listening on http://0.0.0.0:${port}`);
 });
