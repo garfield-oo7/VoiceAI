@@ -26,23 +26,28 @@ function fixture(t, afterWrite = () => {}, beforeQuery, clock = false) {
     db.exec(readFileSync(new URL(file, dir), "utf8"));
   }
   db.function("fixture_now", () => Date.now());
-  const prepare = (sql, args = []) => ({
-    bind: (...values) => prepare(sql, values),
-    first(column) {
-      const read = () => db.prepare(clock ? sql.replaceAll("CAST(unixepoch('subsec') * 1000 AS INTEGER)", "fixture_now()") : sql).get(...args);
-      const wait = beforeQuery?.(sql);
-      if (wait) return wait.then(() => read() ?? null);
-      const row = read();
-      if (sql.startsWith("UPDATE")) afterWrite();
-      return column ? row?.[column] ?? null : row ?? null;
-    },
-    all: () => ({ results: db.prepare(sql).all(...args) }),
-    run() {
-      const { changes } = db.prepare(sql).run(...args);
-      afterWrite();
-      return { meta: { changes } };
-    },
-  });
+  const prepare = (sql, args = []) => {
+    const statement = () => db.prepare(clock ? sql.replaceAll("CAST(unixepoch('subsec') * 1000 AS INTEGER)", "fixture_now()") : sql);
+    return {
+      bind: (...values) => prepare(sql, values),
+      async first(column) {
+        await beforeQuery?.(sql);
+        const row = statement().get(...args);
+        if (sql.startsWith("UPDATE")) afterWrite();
+        return column ? row?.[column] ?? null : row ?? null;
+      },
+      async all() {
+        await beforeQuery?.(sql);
+        return { results: statement().all(...args) };
+      },
+      async run() {
+        await beforeQuery?.(sql);
+        const { changes } = statement().run(...args);
+        afterWrite();
+        return { meta: { changes } };
+      },
+    };
+  };
   const env = { DB: { prepare }, OPEN_UNTIL: "2099-01-01T00:00:00Z", OPENAI_API_KEY: "mock" };
   return { db, env };
 }
@@ -109,38 +114,48 @@ function observedCall(t, controls = {}) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start });
   const { env, db } = fixture(t, undefined, sql => controls.query?.(sql), true);
   const sockets = [];
+  const active = new Set();
   const hangups = [];
   t.mock.method(globalThis, "fetch", (url, init) => {
+    controls.fetch?.(url);
     if (url.endsWith("/calls")) return new Response("v=0", { headers: { Location: "/v1/realtime/calls/call1" } });
     if (url.endsWith("/calls/call1/hangup")) {
       hangups.push(Date.now() - start);
       return new Response(null);
     }
+    if (url.endsWith("/hangup")) return new Response(null);
     assert.equal(url, "https://api.openai.com/v1/realtime?call_id=call1");
     assert.equal(init.headers.Upgrade, "websocket");
     assert.equal(init.headers.Authorization, "Bearer mock");
     const socket = new EventTarget();
-    socket.accept = () => sockets.push(socket);
-    socket.close = () => socket.dispatchEvent(new Event("close"));
+    socket.accept = () => { sockets.push(socket); active.add(socket); };
+    socket.close = () => { active.delete(socket); socket.dispatchEvent(new Event("close")); };
     return controls.connect ? controls.connect.then(() => ({ webSocket: socket })) : { webSocket: socket };
   });
+  const background = [];
+  const ctx = { waitUntil: promise => background.push(promise) };
   const observe = (signal, user = "visitor", origin = "https://site.test") => serverRoute(
     new Request("https://site.test/session/observe", {
       method: "POST", signal, body: JSON.stringify({ call: "call1" }),
       headers: { origin, "Content-Type": "application/json", "oai-authenticated-user-id": user },
-    }), env, {},
+    }), env, ctx,
   );
   return {
-    sockets, hangups, observe, db, env,
+    sockets, hangups, observe, db, env, ctx, background,
     start: () => startSession(request({ sdp: "v=0" }), env, "visitor"),
     report: () => heartbeat(request({ call: "call1" }), env, "visitor"),
     state: () => db.prepare("SELECT state FROM calls").get().state,
-    event: (type, fields = {}) => sockets.at(-1).dispatchEvent(new MessageEvent("message", {
-      data: JSON.stringify({ type, ...fields }),
-    })),
+    event(type, fields = {}) {
+      for (const socket of active) socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type, ...fields }) }));
+      return active.size;
+    },
     async advance(ms) {
-      t.mock.timers.tick(ms);
-      await settle();
+      while (ms > 0) {
+        const step = Math.min(1000, ms);
+        t.mock.timers.tick(step);
+        await settle();
+        ms -= step;
+      }
     },
   };
 }
@@ -148,17 +163,15 @@ function observedCall(t, controls = {}) {
 test("silent calls expire at 60 seconds with regular reports and a connected observer", async t => {
   const call = observedCall(t);
   await call.start();
-  for (let window = 0; window < 2; window++) {
-    const watching = call.observe();
-    await settle();
-    for (let n = 0; n < 3; n++) {
-      call.event("session.updated");
-      call.event("conversation.item.input_audio_transcription.delta", { delta: " " });
-      await call.advance(10_000);
-      await call.report();
-    }
-    assert.equal((await watching).status, window === 0 ? 204 : 410);
+  const watching = call.observe();
+  await settle();
+  for (let n = 0; n < 6; n++) {
+    call.event("session.updated");
+    call.event("conversation.item.input_audio_transcription.delta", { delta: " " });
+    await call.advance(10_000);
+    await call.report();
   }
+  assert.equal((await watching).status, 410);
   assert.equal(call.state(), "ended");
   assert.deepEqual(call.hangups, [60_000]);
 });
@@ -171,19 +184,25 @@ test("verified turns keep one call live across observer rotations, then a droppe
   assert.equal((await call.observe(undefined, "visitor", "https://elsewhere.test")).status, 403);
   assert.equal(call.sockets.length, 0);
 
-  const turns = ["input_audio_buffer.speech_started", "response.created", "response.output_audio.delta",
-    "response.function_call_arguments.done", "output_audio_buffer.stopped"];
+  const turns = ["input_audio_buffer.speech_started", "response.output_text.delta", "response.output_audio.delta",
+    "response.function_call_arguments.delta", "output_audio_buffer.stopped"];
+  const abort = new AbortController();
+  let previous;
   for (let turn = 0; turn < 60; turn++) {
-    const watching = call.observe();
+    const watching = call.observe(abort.signal);
     await settle();
     assert.equal((await call.observe()).status, 409);
     await call.advance(20_000);
-    call.event(turns[turn % turns.length], { delta: "AQI=" });
+    assert.equal(call.event(turns[turn % turns.length], { delta: "AQI=" }), 1);
     await call.advance(1_000);
-    assert.equal((await (await call.report()).json()).paidSeconds, 59);
+    // The lease may briefly reflect the previous coalesced checkpoint.
+    assert.equal((await call.report()).status, 200);
     await call.advance(9_000);
-    assert.equal((await watching).status, 204);
+    if (previous) assert.equal((await previous).status, 204);
+    previous = watching;
   }
+  abort.abort();
+  await previous;
   assert.equal(call.state(), "live");
   assert.deepEqual(call.hangups, []);
 
@@ -210,14 +229,14 @@ test("verified turns keep one call live across observer rotations, then a droppe
 test("activity alone cannot extend the connection lease", async t => {
   const call = observedCall(t);
   await call.start();
+  const watching = call.observe();
+  await settle();
   for (let segment = 0; segment < 2; segment++) {
-    const watching = call.observe();
-    await settle();
     await call.advance(29_000);
     call.event("response.output_audio_transcript.delta", { delta: "hello" });
     await call.advance(1_000);
-    assert.equal((await watching).status, segment === 0 ? 204 : 410);
   }
+  assert.equal((await watching).status, 410);
   assert.deepEqual(call.hangups, [60_000]);
 });
 
@@ -226,13 +245,15 @@ test("speech following a report can use its remaining connection lease", async t
   await call.start();
   await call.advance(40_000);
   assert.equal((await (await call.report()).json()).paidSeconds, 20);
-  const watching = call.observe();
+  const abort = new AbortController();
+  const watching = call.observe(abort.signal);
   await settle();
   await call.advance(19_000);
   call.event("input_audio_buffer.speech_started");
   await settle();
   await call.advance(11_000);
-  assert.equal((await watching).status, 204);
+  abort.abort();
+  await watching;
   // The heartbeat at 40 s and speech at 59 s overlapped through 100 s.
   assert.equal(call.state(), "live");
   assert.equal((await (await call.report()).json()).paidSeconds, 49);
@@ -277,30 +298,36 @@ test("an existing observer hears speech while its successor upgrades", async t =
   const controls = {};
   const call = observedCall(t, controls);
   await call.start();
-  await call.advance(30_000);
-  await call.report();
   const abort = new AbortController();
   const first = call.observe(abort.signal);
   await settle();
   await call.advance(2_000);
   call.event("output_audio_buffer.stopped");
   await settle();
-  await call.advance(27_000);
+  await call.advance(43_000);
   await call.report();
+  await call.advance(13_000);
   const upgrade = Promise.withResolvers();
   controls.connect = upgrade.promise;
   const next = call.observe(abort.signal);
   await settle();
-  await call.advance(2_000);
-  call.event("input_audio_buffer.speech_started");
+  await call.advance(3_000);
+  assert.equal(call.event("input_audio_buffer.speech_started"), 1);
   await settle();
-  await call.advance(31_000);
+  await call.advance(1_000);
   assert.equal((await call.report()).status, 200);
   assert.deepEqual(call.hangups, []);
   upgrade.resolve();
   await settle();
-  abort.abort();
-  await Promise.all([first, next]);
+  assert.equal(call.event("session.updated"), 2);
+  await call.advance(20_000);
+  assert.equal((await first).status, 204);
+  assert.equal(call.event("session.updated"), 1);
+  await call.advance(38_999);
+  assert.equal(call.state(), "live");
+  await call.advance(1);
+  assert.equal((await next).status, 410);
+  assert.deepEqual(call.hangups, [121_000]);
 });
 
 test("a sweep and heartbeat defer to the observer's in-flight activity", async t => {
@@ -313,10 +340,14 @@ test("a sweep and heartbeat defer to the observer's in-flight activity", async t
   const watch = call.observe(abort.signal);
   await settle();
   const write = Promise.withResolvers();
-  controls.query = sql => sql.startsWith("UPDATE calls SET standby_until") ? write.promise : null;
+  let writing = false;
+  controls.query = sql => {
+    if (sql.startsWith("UPDATE calls SET standby_until")) { writing = true; return write.promise; }
+  };
   await call.advance(19_800);
   call.event("input_audio_buffer.speech_started");
   await settle();
+  assert.ok(writing, "the activity write is in flight before expiry");
   await call.advance(200);
   const pending = [];
   scheduleSweep(call.env, { waitUntil: p => pending.push(p) });
@@ -340,5 +371,127 @@ test("a connected observer enforces quiet without D1 or another request", async 
   controls.query = () => { throw Error("D1 unavailable"); };
   await call.advance(20_000);
   assert.deepEqual(call.hangups, [60_000]);
+  assert.equal((await watch).status, 410);
+});
+
+test("two rotations in a quiet minute send one upstream hangup", async t => {
+  const call = observedCall(t);
+  await call.start();
+  const abort = new AbortController();
+  const observers = [];
+  for (let i = 0; i < 3; i++) {
+    observers.push(call.observe(abort.signal));
+    await settle();
+    await call.advance(i < 2 ? 25_000 : 10_000);
+    await call.report();
+  }
+  abort.abort();
+  await Promise.all(observers);
+  assert.deepEqual(call.hangups, [60_000]);
+});
+
+test("D1 outage during speech refuses admission and keeps the incumbent until silence", async t => {
+  const controls = {};
+  const call = observedCall(t, controls);
+  await call.start();
+  const watch = call.observe();
+  await settle();
+  await call.advance(24_000);
+  controls.query = () => { throw Error("D1 unavailable"); };
+  const requests = [];
+  controls.fetch = url => requests.push(url);
+  const response = await serverRoute(new Request("https://site.test/session", {
+    method: "POST", body: JSON.stringify({ callVersion: 2, sdp: "v=0" }),
+    headers: { origin: "https://site.test", "Content-Type": "application/json", "oai-authenticated-user-id": "visitor" },
+  }), call.env, call.ctx);
+  assert.equal(response.status, 503);
+  assert.deepEqual(requests, []);
+  for (let i = 0; i < 20; i++) {
+    await call.advance(8_000);
+    assert.equal(call.event("response.output_audio.delta", { delta: "AQI=" }), 1);
+    await settle();
+  }
+  await call.advance(59_999);
+  assert.deepEqual(call.hangups, []);
+  await call.advance(1);
+  assert.equal((await watch).status, 410);
+  assert.deepEqual(call.hangups, [244_000]);
+});
+
+test("a busy observer and a backlog fit in a single Free invocation", async t => {
+  const controls = {};
+  const call = observedCall(t, controls);
+  await call.start();
+  const insert = call.db.prepare("INSERT INTO calls (id, user, day, paid_until, state) VALUES (?, 'other', '', 0, 'live')");
+  for (let n = 0; n < 80; n++) insert.run("expired-" + n);
+  let queries = 0;
+  let writes = 0;
+  let upstream = 0;
+  controls.query = sql => { queries++; if (sql.startsWith("UPDATE calls SET standby_until")) writes++; };
+  controls.fetch = () => { upstream++; };
+  const abort = new AbortController();
+  scheduleSweep(call.env, call.ctx);
+  const watch = call.observe(abort.signal);
+  await settle();
+  for (let i = 0; i < 30; i++) {
+    await call.advance(1000);
+    for (let n = 0; n < 20; n++) call.event("response.output_audio.delta", { delta: "A".repeat(3200) });
+    await settle();
+  }
+  abort.abort();
   await watch;
+  await Promise.all(call.background);
+  assert.deepEqual(call.hangups, []);
+  assert.equal(call.db.prepare("SELECT count(*) AS n FROM calls WHERE state = 'ended'").get().n, 2);
+  assert.ok(writes > 0 && writes <= 4);
+  assert.equal(upstream, 3);
+  assert.ok(queries + upstream < 30);
+  console.log(`30 seconds, 600 audio deltas, 80 expired calls: ${queries} D1 queries, ${writes} activity writes, ${upstream} OpenAI subrequests, ${queries + upstream} combined.`);
+});
+
+test("an attached successor keeps observing when D1 fails and its predecessor disconnects", async t => {
+  const controls = {};
+  const call = observedCall(t, controls);
+  await call.start();
+  const old = new AbortController();
+  const first = call.observe(old.signal);
+  await settle();
+  await call.advance(25_000);
+  const second = call.observe();
+  await settle();
+  assert.equal(call.event("session.updated"), 2);
+  controls.query = () => { throw Error("D1 unavailable during handoff"); };
+  old.abort();
+  await first;
+  await call.advance(30_000);
+  assert.equal(call.event("input_audio_buffer.speech_started"), 1);
+  await call.advance(59_999);
+  assert.deepEqual(call.hangups, []);
+  await call.advance(1);
+  assert.equal((await second).status, 410);
+  assert.deepEqual(call.hangups, [115_000]);
+});
+
+test("a page that missed rotation can open the next observer while the old socket is still live", async t => {
+  const call = observedCall(t);
+  await call.start();
+  const first = call.observe();
+  await settle();
+  await call.advance(40_000);
+  await call.report();
+  call.event("response.output_text.delta", { delta: "First turn" });
+  await settle();
+  await call.advance(32_000);
+  assert.equal((await first).status, 204);
+  assert.equal(call.event("input_audio_buffer.speech_started"), 1);
+  const stop = new AbortController();
+  const replacement = call.observe(stop.signal);
+  await settle();
+  assert.equal(call.event("session.updated"), 2);
+  await call.advance(18_000);
+  assert.equal(call.event("session.updated"), 1);
+  assert.deepEqual(call.hangups, []);
+  stop.abort();
+  await replacement;
+  await Promise.all(call.background);
 });

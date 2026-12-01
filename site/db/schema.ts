@@ -37,6 +37,11 @@ export const calls = sqliteTable("calls", {
   leaseUntil: integer("lease_until"),
   standbyUntil: integer("standby_until"),
   observerUntil: integer("observer_until").notNull().default(0),
+  successorUntil: integer("successor_until").notNull().default(0),
+  handoffReady: integer("handoff_ready").notNull().default(0),
   hangupClaimUntil: integer("hangup_claim_until").notNull().default(0),
   state: text("state", { enum: ["live", "ending", "ended"] }).notNull(),
-}, (table) => [index("calls_state_paid_until").on(table.state, table.paidUntil)]);
+}, (table) => [
+  index("calls_state_paid_until").on(table.state, table.paidUntil),
+  index("calls_state_hangup_claim_until").on(table.state, table.hangupClaimUntil),
+]);

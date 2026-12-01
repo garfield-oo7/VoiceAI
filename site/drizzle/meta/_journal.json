@@ -36,6 +36,13 @@
       "when": 1796125559917,
       "tag": "0004_server_standby",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1796129652192,
+      "tag": "0005_observer_handoff",
+      "breakpoints": true
     }
   ]
 }

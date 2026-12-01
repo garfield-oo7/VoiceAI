@@ -18,13 +18,16 @@ const HANGUP_TIMEOUT_MS = 15_000;
 // Allow the upstream timeout to settle before another worker takes over.
 const HANGUP_CLAIM_MS = HANGUP_TIMEOUT_MS + 5_000;
 export const D1_NOW_MS = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+// The observer owns standby while its request is live. The page must still renew its independent lease.
+const expired = (now: string) => `paid_until <= ${now} AND
+  (observer_until <= ${D1_NOW_MS} OR COALESCE(lease_until, paid_until) <= ${now})`;
 const noStore = { "Cache-Control": "no-store" };
 
 /**
  * Hang up a Realtime call at OpenAI: true once it is over there (hung up now, or already gone). Hanging up a call the
  * page had just ended ran past a 5 s wait twice and once took about 5.5 s (measured 2026-12-01), so the wait is 15 s.
  */
-async function hangUpAtOpenAI(env: Cloudflare.Env, id: string, timeout = HANGUP_TIMEOUT_MS) {
+export async function hangUpAtOpenAI(env: Cloudflare.Env, id: string, timeout = HANGUP_TIMEOUT_MS) {
   try {
     const response = await fetch(`${openai(env)}/realtime/calls/${encodeURIComponent(id)}/hangup`, {
       method: "POST",
@@ -55,25 +58,34 @@ async function finishHangup(env: Cloudflare.Env, id: string) {
   if (timeout <= 0) return;
   const ended = await hangUpAtOpenAI(env, id, timeout);
   await db.prepare(
-    "UPDATE calls SET state = ?, hangup_claim_until = 0 WHERE id = ? AND state = 'ending' AND hangup_claim_until = ?",
+    `UPDATE calls SET state = ?1, hangup_claim_until = CASE WHEN ?1 = 'ending' THEN ${D1_NOW_MS} ELSE 0 END
+     WHERE id = ?2 AND state = 'ending' AND hangup_claim_until = ?3`,
   ).bind(ended ? "ended" : "ending", id, claimUntil).run();
 }
 
 export async function expireCall(env: Cloudflare.Env, id: string, expiredBy?: number, user?: string) {
   const claimed = await database(env).prepare(
     `UPDATE calls SET state = 'ending', paid_until = 0 WHERE id = ?1 AND state = 'live'
-     AND (?2 IS NULL OR paid_until <= ?2) AND (?3 IS NULL OR user = ?3)`,
+     AND (?2 IS NULL OR (${expired("?2")})) AND (?3 IS NULL OR user = ?3)`,
   ).bind(id, expiredBy ?? null, user ?? null).run();
   if (claimed.meta.changes) await finishHangup(env, id);
+  return Boolean(claimed.meta.changes);
 }
 
 /** Retry pending hangups and end expired calls whenever the worker serves a request. */
 async function sweep(env: Cloudflare.Env, now = Date.now()) {
   if (!env.DB || !apiKey(env)) return;
   const week = await weekState(env, now);
-  const live = week === "open" ? "(state = 'live' AND paid_until <= ?)" : "state = 'live'";
+  const live = week === "open" ? `(state = 'live' AND ${expired("?1")})` : "state = 'live'";
   const { results } = await database(env).prepare(
-    `SELECT id, state FROM calls WHERE ${live} OR (state = 'ending' AND hangup_claim_until <= ${D1_NOW_MS})`,
+    `SELECT id, state FROM (
+       SELECT * FROM (SELECT id, state, paid_until AS due, 0 AS retry FROM calls
+                      WHERE ${live} ORDER BY paid_until LIMIT 2)
+       UNION ALL
+       SELECT * FROM (SELECT id, state, hangup_claim_until AS due, 1 AS retry FROM calls
+                      WHERE state = 'ending' AND hangup_claim_until <= ${D1_NOW_MS}
+                      ORDER BY hangup_claim_until LIMIT 1)
+     ) ORDER BY retry DESC, due LIMIT 2`,
   ).bind(...(week === "open" ? [now] : [])).all<Pick<Call, "id" | "state">>();
   await Promise.all(results.map(({ id, state }) =>
     state === "ending" ? finishHangup(env, id) : expireCall(env, id, week === "open" ? now : undefined)));
@@ -98,7 +110,7 @@ export async function admitCall(
   const leaseUntil = Math.min(now + LEASE_MS, Date.parse(env.OPEN_UNTIL ?? ""));
   const call: Call = { id: created.id, user, day: singaporeDay(now), paidUntil: Math.min(leaseUntil, standbyUntil), state: "live" };
   try {
-    await database(env).prepare("INSERT INTO calls (id, user, day, paid_until, lease_until, standby_until, state) VALUES (?, ?, ?, ?, ?, ?, 'live')")
+    await database(env).prepare("INSERT INTO calls (id, user, day, paid_until, lease_until, standby_until, successor_until, state) VALUES (?, ?, ?, ?, ?, ?, 0, 'live')")
       .bind(call.id, call.user, call.day, call.paidUntil, leaseUntil, standbyUntil).run();
   } catch (error) {
     await hangUpAtOpenAI(env, call.id);
@@ -132,7 +144,8 @@ export async function reportIn(env: Cloudflare.Env, user: string, id: unknown) {
   const renewed = await db.prepare(
     `UPDATE calls SET paid_until = MIN(MAX(COALESCE(lease_until, paid_until), ?1), COALESCE(standby_until, paid_until), ?2),
          lease_until = MIN(MAX(COALESCE(lease_until, paid_until), ?1), ?2)
-     WHERE id = ?3 AND user = ?4 AND state = 'live' AND paid_until > ?5
+     WHERE id = ?3 AND user = ?4 AND state = 'live' AND (paid_until > ?5 OR
+       (observer_until > ${D1_NOW_MS} AND lease_until > ?5))
      RETURNING paid_until, paid_until = COALESCE(standby_until, paid_until) AS standby`,
   ).bind(reportedAt + LEASE_MS, closesAt, id, user, reportedAt).first<{ paid_until: number; standby: number }>();
   if (!renewed) {

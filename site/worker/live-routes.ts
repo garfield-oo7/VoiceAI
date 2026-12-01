@@ -191,10 +191,10 @@ export async function heartbeat(request: Request, env: Cloudflare.Env, user: str
 }
 
 /** Keep an authenticated observation request open for this call. */
-export async function observeSession(request: Request, env: Cloudflare.Env, user: string) {
+export async function observeSession(request: Request, env: Cloudflare.Env, user: string, ctx: ExecutionContext) {
   const read = await readJson(request, LOOKUP_BODY_LIMIT);
   if (read instanceof Response) return read;
-  return observeCall(env, user, (read.value as { call?: unknown } | null)?.call, request.signal);
+  return observeCall(env, user, (read.value as { call?: unknown } | null)?.call, request.signal, ctx);
 }
 
 /** The page ended its call `{ call }`: see hangUp. */

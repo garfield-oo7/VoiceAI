@@ -826,57 +826,80 @@ function failCall(call, error) {
 }
 
 /** The Worker watches OpenAI on this request. Reattach to the same call after rotation or a disconnect. */
-async function observeSiteCall(id, signal) {
-  while (!signal.aborted) {
+async function observeSiteCall(id, signal, ended) {
+  const pending = new Set();
+  let nextStart = 0;
+  const attach = async () => {
     try {
       const response = await api(API.observeCall, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ call: id }), signal: anySignal([signal, AbortSignal.timeout(45_000)]),
+        body: JSON.stringify({ call: id }), signal,
       });
-      if (response.status === 204) continue;
-      if ([401, 403, 404, 410].includes(response.status)) return;
+      if (response.status === 410 && !signal.aborted) ended(response.headers.get("X-Call-End") === "standby");
+      return response.status;
     } catch {
-      // The next request can reclaim the observer after a transport failure.
+      return 503;
     }
-    if (!signal.aborted) await pause(signal, 1_000);
+  };
+  while (!signal.aborted) {
+    if (pending.size < 2 && performance.now() >= nextStart) {
+      const request = attach();
+      pending.add(request);
+      void request.then(() => pending.delete(request));
+      nextStart = performance.now() + 25_000;
+    }
+    // Keep the old request open until the Worker transfers its deadline.
+    const timer = new AbortController();
+    const waiting = [...pending];
+    if (pending.size < 2) waiting.push(pause(anySignal([signal, timer.signal]), Math.max(0, nextStart - performance.now())));
+    const status = await Promise.race(waiting);
+    timer.abort();
+    if ([401, 403, 404, 410].includes(status)) return;
+    if (status && status !== 204) nextStart = performance.now() + 1_000;
+    else if (status === 204 && !pending.size) nextStart = 0;
   }
 }
 
 /**
  * Keep a call the Site opened going (`grant` is /session's answer: the call's id and how many seconds it runs without
- * a report). The page reports in a little before that time runs out, and each answer gives the time again. The call
- * ends when that time passes without a fresh answer, or when the server says it is over (the week closed or paused,
- * or the call hung up). Each connection meters its own call; a reconnect hangs up the old one and starts a new one.
+ * a report). The page reports in a little before that time runs out, and each answer gives the time again. The page
+ * asks the observing Worker to confirm an expired grant. A final verdict ends the call. Each reconnect meters
+ * its own call and hangs up the old one.
  */
 function meter(call, attempt, { call: id, paidSeconds }) {
   if (attempt.signal.aborted) return endSiteCall(id);
-  if (access.callObserver) void observeSiteCall(id, attempt.signal);
   let meterTimer, leaseTimer;
+  let reporting = false;
   attempt.signal.addEventListener("abort", () => {
     clearTimeout(meterTimer);
     clearTimeout(leaseTimer);
     endSiteCall(id);
   }, { once: true });
   const current = () => currentCall === call && call.attempt === attempt;
+  if (access.callObserver) void observeSiteCall(id, attempt.signal, quietEnd => {
+    if (current()) stopCall(quietEnd ? QUIET_ENDED : "This voice call has ended. Tap to start a new one.");
+  });
   const keptFor = (seconds, standby) => {
     clearTimeout(leaseTimer);
     leaseTimer = setTimeout(() => {
       if (!current()) return;
-      if (standby) return stopCall(QUIET_ENDED);
+      if (access.callObserver || standby) return void report();
       stopCall("Sidekick couldn't keep the call going. Tap Retry.", "error", { retry: true });
-    }, seconds * 1000);
+    }, Math.max(1, seconds) * 1000);
   };
   const nextReport = (seconds) => {
     meterTimer = setTimeout(report, Math.max(1, seconds - METER_LEAD_SECONDS) * 1000);
   };
   const report = async () => {
-    if (!current()) return;
+    if (!current() || reporting) return;
+    clearTimeout(meterTimer);
+    reporting = true;
     try {
       const response = await api(API.heartbeat, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ call: id, callVersion: siteCallVersion() }),
-        signal: attempt.signal,
+        signal: anySignal([attempt.signal, AbortSignal.timeout(10_000)]),
       });
       const body = await response.json().catch(() => ({}));
       if (!current()) return;
@@ -884,13 +907,15 @@ function meter(call, attempt, { call: id, paidSeconds }) {
         keptFor(body.paidSeconds, body.standby);
         return nextReport(body.paidSeconds);
       }
-      if (body.final || response.status === 503) {
+      if (body.final || (!access.callObserver && response.status === 503)) {
         if (body.final && body.code !== "call_ended") refuseVoice(body.error);
         return stopCall(body.error || "Voice isn't available right now. Please try again later.", "error", { retry: body.code === "call_ended" });
       }
     } catch (error) {
       if (attempt.signal.aborted) return;
       console.warn("Could not report the call's time.", error);
+    } finally {
+      reporting = false;
     }
     if (current()) meterTimer = setTimeout(report, METER_RETRY_SECONDS * 1000);
   };
