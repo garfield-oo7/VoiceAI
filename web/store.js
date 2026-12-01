@@ -1,4 +1,4 @@
-import { api } from "./auth.js";
+import { access, api } from "./auth.js";
 import { JPEG_PREFIX } from "./shared.js";
 
 const SCRAPBOOK_KEY = "sidekick.scrapbook";
@@ -10,6 +10,11 @@ const MAX_SESSIONS = 30;
 /** Scrapbook photos live in IndexedDB; `sidekick.scrapbook` keeps only their labels, which fit its 5 MB. */
 const PHOTO_DB = "sidekick";
 const PHOTO_STORE = "photos";
+/**
+ * Whose chats and scrapbook this device holds, on the ChatGPT Site: "visitor:<opaque id from /api/auth/me>". Many
+ * ChatGPT accounts can use one browser profile, so the device keeps one visitor's at a time.
+ */
+const HOLDER_KEY = "sidekick.holder";
 
 /** Renderers app.js registers at boot, so the store never imports the UI. */
 const hooks = {};
@@ -32,10 +37,39 @@ export function connectStore({ renderHistory, renderMemories, kind: signedInAs }
   try {
     saved = device ? localStorage : sessionStorage;
   } catch {}
+  const cleared = kind === "visitor" ? keepForVisitor(access.visitor) : null;
   sessions = loadHistory();
   activeConversation = sessions.find(({ id }) => id === readActive()) ?? null;
   memories = device ? loadMemories() : [];
-  photosReady = device ? loadPhotos() : Promise.resolve();
+  photosReady = !device ? Promise.resolve() : cleared ? cleared.then(loadPhotos) : loadPhotos();
+}
+
+/**
+ * A ChatGPT visitor other than the one whose chats this device holds (or one we cannot name): remove the earlier
+ * visitor's chats, scrapbook and photos before anything is read, and hold this visitor's from now on. Resolves once
+ * the photo store is gone; null when the device already holds this visitor's.
+ */
+function keepForVisitor(id) {
+  const holder = id ? `visitor:${id}` : "";
+  try {
+    if (holder && localStorage.getItem(HOLDER_KEY) === holder) return null;
+    for (const key of [HISTORY_KEY, SCRAPBOOK_KEY]) localStorage.removeItem(key);
+    if (holder) localStorage.setItem(HOLDER_KEY, holder);
+    else localStorage.removeItem(HOLDER_KEY);
+    sessionStorage.removeItem(ACTIVE_KEY);
+  } catch {}
+  return deletePhotos();
+}
+
+function deletePhotos() {
+  return new Promise((resolve) => {
+    try {
+      const request = indexedDB.deleteDatabase(PHOTO_DB);
+      request.onsuccess = request.onerror = request.onblocked = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
 }
 
 export let sessions = [];
@@ -256,21 +290,14 @@ export async function forgetDevice() {
   } catch {
     saved = null;
   }
-  for (const key of [HISTORY_KEY, SCRAPBOOK_KEY]) {
+  for (const key of [HISTORY_KEY, SCRAPBOOK_KEY, HOLDER_KEY]) {
     try {
       localStorage.removeItem(key);
     } catch {}
   }
   const db = await photoDbOpen?.catch(() => null);
   db?.close();
-  await new Promise((resolve) => {
-    try {
-      const request = indexedDB.deleteDatabase(PHOTO_DB);
-      request.onsuccess = request.onerror = request.onblocked = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
+  await deletePhotos();
 }
 
 export function removeSession(session) {

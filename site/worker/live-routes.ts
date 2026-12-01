@@ -69,6 +69,19 @@ async function paused(env: Cloudflare.Env) {
  * Who this visitor is and what the page may show: a sign-in link, the app, or the notice that the week is over.
  * `voiceRelay` tells the page to send its call's SDP offer to /session, which opens the call (no client secret).
  */
+/**
+ * An opaque id for this ChatGPT visitor, the same on every visit and different for every visitor: a keyed hash of
+ * the user id, so the page never sees the id itself. The page keeps its chats on the device for one visitor at a time
+ * and clears them when this changes (web/store.js).
+ */
+async function visitorTag(env: Cloudflare.Env, user: string) {
+  const key = await crypto.subtle.importKey(
+    "raw", new TextEncoder().encode(`sidekick visitor\0${apiKey(env) ?? ""}`), { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
+  );
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(user)));
+  return Array.from(mac.subarray(0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export async function me(request: Request, env: Cloudflare.Env) {
   const user = visitor(request);
   const state = await weekState(env).catch((error) => {
@@ -78,10 +91,11 @@ export async function me(request: Request, env: Cloudflare.Env) {
   if (state === "unavailable") {
     return Response.json({ kind: null, closed: "Sidekick is unavailable right now. Please try again later." }, { headers: noStore });
   }
+  const id = user ? { visitor: await visitorTag(env, user) } : {};
   const body = state !== "open"
-    ? { kind: user ? "visitor" : null, closed: NOTICE[state] }
+    ? { kind: user ? "visitor" : null, closed: NOTICE[state], ...id }
     : user
-      ? { kind: "visitor", signOut: SIGN_OUT, hide: HIDDEN, voiceRelay: true }
+      ? { kind: "visitor", signOut: SIGN_OUT, hide: HIDDEN, voiceRelay: true, ...id }
       : { kind: null, signIn: SIGN_IN };
   return Response.json(body, { headers: noStore });
 }
