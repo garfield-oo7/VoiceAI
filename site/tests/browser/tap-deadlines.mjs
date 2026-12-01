@@ -54,7 +54,10 @@ async function probe(mode) {
             send(data) {
               const e = JSON.parse(data);
               if (e.type === "input_audio_buffer.commit") window.commits++;
-              if (e.type === "response.create") window.replyMetadata = e.response.metadata;
+              if (e.type === "response.create") {
+                window.replyMetadata = e.response.metadata;
+                window.replyRequests = (window.replyRequests || 0) + 1;
+              }
               if (e.type === "response.create" && !window.commits && mode !== "greeting-stall") {
                 const response = { id: "greeting", metadata: e.response.metadata, status: "completed" };
                 queueMicrotask(() => {
@@ -109,6 +112,36 @@ async function probe(mode) {
     }));
     // Let physical Web Audio samples reach the track before advancing the browser timers.
     await page.waitForTimeout(150);
+    if (mode === "delayed-frame" || mode === "stuck-frame") {
+      await page.evaluate(() => {
+        window.replyMetadata = null;
+        const decode = HTMLImageElement.prototype.decode;
+        HTMLImageElement.prototype.decode = async function () {
+          await new Promise(resolve => { window.finishCapture = resolve; });
+          return decode.call(this);
+        };
+      });
+      await page.locator("#screenshot-input").setInputFiles({
+        name: "screen.svg", mimeType: "image/svg+xml",
+        buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"></svg>'),
+      });
+      await advance(80_000);
+      assert.equal((await snapshot()).commits, 1);
+      assert.equal(await page.evaluate(() => window.replyMetadata), null);
+      assert.deepEqual(ended, []);
+      if (mode === "stuck-frame") {
+        await advance(26_000);
+        assert.deepEqual(ended, ["tap-test"]);
+        return;
+      }
+      await page.evaluate(() => window.finishCapture());
+      await page.waitForFunction(() => window.replyMetadata);
+      await advance(12_000);
+      assert.deepEqual(ended, []);
+      await advance(4000);
+      assert.deepEqual(ended, ["tap-test"]);
+      return;
+    }
     if (mode === "quiet-speech") {
       await advance(58_000);
       await page.evaluate(() => { window.volume.value = 0.015; });
@@ -163,7 +196,16 @@ async function probe(mode) {
             window.remoteVolume = 0.1;
             window.receive({ type: "output_audio_buffer.started", response_id: "answer" });
           });
-          await advance(100_000);
+          await advance(60_000);
+          assert.deepEqual(ended, []);
+          // The tool's answer can continue in the preamble's buffer with no second playback-start event.
+          await page.evaluate(() => window.receive({ type: "response.done", response: {
+            id: "answer", status: "completed", output: [{ type: "function_call", name: "get_weather",
+              call_id: "weather", arguments: "{}", status: "completed" }],
+          } }));
+          await page.waitForFunction(() => window.replyRequests === 3);
+          await page.evaluate(() => window.receive({ type: "response.created", response: { id: "forecast", metadata: window.replyMetadata } }));
+          await advance(60_000);
           assert.deepEqual(ended, []);
           await page.evaluate(() => { window.remoteVolume = 0; });
         } else {
@@ -203,8 +245,8 @@ async function probe(mode) {
 }
 
 try {
-  for (const mode of process.argv.slice(2).length ? process.argv.slice(2) : ["pause", "hard-cap", "no-reply", "reply-started", "quiet-speech", "confirmed-late", "confirmed-unanswered", "greeting-stall", "long-audio", "tool-progress"]) {
-    try { await probe(mode); }
+  for (const mode of process.argv.slice(2).length ? process.argv.slice(2) : ["pause", "hard-cap", "no-reply", "reply-started", "quiet-speech", "delayed-frame", "stuck-frame", "confirmed-late", "confirmed-unanswered", "greeting-stall", "long-audio", "tool-progress"]) {
+    try { await probe(mode); console.log("PASS", mode); }
     catch (error) { console.error(mode, error); process.exitCode = 1; }
   }
 } finally {

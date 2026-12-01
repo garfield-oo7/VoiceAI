@@ -24,7 +24,12 @@ const SITE_CALL_VERSION = 1;
 const QUIET_ENDED = "Call ended after a minute of quiet. Tap to start again.";
 const TAP_PAUSE_MS = 800;
 const TAP_GRACE_MS = 30_000;
-const TAP_REPLY_WAIT_MS = 15_000;
+const UNCONFIRMED_TAP_WAIT_MS = 15_000;
+const RESPONSE_WAIT_MS = 45_000;
+const RESPONSE_PROGRESS_EVENTS = new Set([
+  EVENT.assistantDelta, EVENT.assistantDone, EVENT.playbackStarted, EVENT.playbackStopped, "response.output_audio.delta",
+  "response.function_call_arguments.delta", "response.function_call_arguments.done",
+]);
 /** A mic that takes longer than this to arrive is waiting on the browser's permission prompt. */
 const MIC_PROMPT_MS = 300;
 /**
@@ -406,7 +411,7 @@ function maybeRespond(call, backend) {
   const eventId = `turn_${turn.id}_${++call.creates}`;
   const response = { metadata: { turn: String(turn.id) }, ...(turn.origin === "greeting" ? { instructions: VOICE_GREETING } : {}) };
   if (!send(call, { type: EVENT.createResponse, event_id: eventId, response })) return;
-  call.response = { id: null, turn, eventId, cancelled: false };
+  call.response = { id: null, turn, eventId, cancelled: false, sentAt: performance.now() };
   Object.assign(turn, { owes: false, phase: "thinking" });
 }
 
@@ -432,6 +437,7 @@ function step(call) {
 /** Redraw after a transition and keep the standby count: every transition in this file ends here. */
 function show(call) {
   render(call);
+  watchTurnDeadline(call);
   watchStandby(call);
 }
 
@@ -583,6 +589,7 @@ function startTool(call, turn, item) {
   void runTool(call, turn, item).then((output) => {
     if (tool.state !== "running") return;
     Object.assign(tool, { state: "done", output });
+    noteResponseProgress(call, tool.responseId);
     flushTools(call, turn);
     step(call);
   });
@@ -645,11 +652,9 @@ function guardPlayback(call, playing) {
   }
 }
 
-/** OpenAI may finish generating well before the last samples play. Recover a missing playback stop only after silence. */
-async function watchPlaybackEnd(call) {
-  const { output } = call;
-  if (!access.voiceRelay || !output || output.responseId !== call.completedResponse || output.watchingEnd) return;
-  output.watchingEnd = true;
+/** Audio energy is progress during generation. After completion, silence recovers a missing playback stop. */
+async function watchPlayback(call, output) {
+  if (!access.voiceRelay) return;
   const peer = call.peer;
   const current = () => currentCall === call && call.peer === peer && call.output === output;
   let lastAudio = performance.now();
@@ -669,7 +674,14 @@ async function watchPlaybackEnd(call) {
     else playing = peer.getReceivers?.().some(({ track }) => track?.kind === "audio" && track.readyState === "live" && !track.muted);
     previousEnergy = energy;
     sampledAt = now;
-    if (playing) lastAudio = now;
+    if (playing) {
+      lastAudio = now;
+      if (!output.cleared && (typeof energy === "number" || typeof level === "number") && call.response?.turn === output.turn) {
+        // A lookup preamble and answer can share one uninterrupted playback buffer.
+        noteResponseProgress(call, call.response?.id);
+      }
+    }
+    if (!output.completed) continue;
     // Silence allows standby. Only a buffer event retires this output, so later audio can wake it.
     const audible = now - lastAudio < 5000;
     if (output.playing !== audible) {
@@ -693,7 +705,14 @@ async function watchPlaybackEnd(call) {
   }
 }
 
+function noteResponseProgress(call, id) {
+  if (access.voiceRelay && id && call.response?.id === id) call.response.progressAt = performance.now();
+}
+
 function handleEvent(call, event) {
+  if (RESPONSE_PROGRESS_EVENTS.has(event.type) || event.item?.type === ITEM.toolCall) {
+    noteResponseProgress(call, event.response_id);
+  }
   switch (event.type) {
     case EVENT.speechStarted: {
       if (call.mic.echoGuard) {
@@ -821,14 +840,17 @@ function handleEvent(call, event) {
         break;
       }
       speaker.muted = false;
-      call.output = { responseId: event.response_id, playing: true };
+      call.output = {
+        responseId: event.response_id, playing: true, completed: call.completedResponse === event.response_id,
+        turn: call.response?.id === event.response_id ? call.response.turn : call.turn,
+      };
       guardPlayback(call, true);
       const speech = speechFor(call, event.response_id);
       speech.startedAt = performance.now();
       speech.pausedAt = null;
       followSpeech(call, speech);
       void listenSpeech(call, speech);
-      void watchPlaybackEnd(call);
+      void watchPlayback(call, call.output);
       break;
     }
     case EVENT.playbackStopped:
@@ -867,7 +889,7 @@ function handleEvent(call, event) {
       const turnId = event.response.metadata?.turn;
       if (pending && !pending.id && (turnId === undefined || turnId === String(pending.turn.id))) {
         pending.id = event.response.id;
-        clearTimeout(pending.turn.tapReplyTimer);
+        noteResponseProgress(call, pending.id);
         if (pending.cancelled) call.cancelled.add(pending.id);
       }
       break;
@@ -891,7 +913,7 @@ function handleEvent(call, event) {
     }
     case EVENT.responseDone: {
       call.completedResponse = event.response.id;
-      void watchPlaybackEnd(call);
+      if (call.output?.responseId === event.response.id) call.output.completed = true;
       if (!access.voiceRelay && event.response.usage) console.debug("Voice usage", {
         model: call.options.model, response: event.response.id, usage: event.response.usage,
       });
@@ -957,7 +979,7 @@ export function stopCall(message = "Stopped", state = "idle", { retry = false } 
   for (const id of [...call.lines.keys()]) removeLiveRow(call.lines, id);
   finishSpeech(call);
   clearTimeout(call.micResumeTimer);
-  clearTimeout(call.mic.tapTimer);
+  clearTimeout(call.turnDeadline?.timer);
   clearTimeout(call.standbyTimer);
   if (!live || channel?.readyState !== "open") {
     channel?.close();
@@ -1496,7 +1518,7 @@ function unlink(call, { lost = false, suspend = false } = {}) {
   channel?.close();
   peer?.close();
   clearTimeout(call.micResumeTimer);
-  clearTimeout(call.mic.tapTimer);
+  call.mic.tapRecording = null;
   finishSpeech(call);
   if (suspend) {
     stopTracks(call.micStream);
@@ -1630,7 +1652,8 @@ export function beginTalking({ awaitSoloRelease = false } = {}) {
   if (!awaitSoloRelease) accept(call, newTurn(call, "ptt"));
   Object.assign(call.mic, { held: true, heldAt: performance.now(), awaitingSoloRelease: awaitSoloRelease });
   if (voiceShortcuts.mode === "tap" && access.idleEndSeconds) {
-    watchTapRecording(call, access.idleEndSeconds * 1000);
+    const limit = call.mic.heldAt + access.idleEndSeconds * 1000;
+    call.mic.tapRecording = { limit, sendAt: limit, hardStop: limit + TAP_GRACE_MS, levels: [] };
   }
   applyMic(call);
   if (!awaitSoloRelease) cue("listen");
@@ -1638,31 +1661,78 @@ export function beginTalking({ awaitSoloRelease = false } = {}) {
   return true;
 }
 
-function watchTapRecording(call, limitMs) {
-  let sendAt = call.mic.heldAt + limitMs;
-  const hardStop = sendAt + TAP_GRACE_MS;
-  const { attempt } = call;
-  function sample() {
-    const now = performance.now();
-    if (streamLevel("mic") > MIC_SPEECH_LEVEL) {
-      sendAt = Math.min(hardStop, Math.max(sendAt, now + TAP_PAUSE_MS));
+function nextTapSample(recording, now) {
+  const level = streamLevel("mic");
+  const untilPauseCheck = recording.limit - TAP_PAUSE_MS - now;
+  if (untilPauseCheck > 0) {
+    if (level !== null) recording.levels.push(level);
+    return Math.min(500, untilPauseCheck);
+  }
+  if (recording.threshold === undefined) {
+    // Quiet gaps set the floor. A low percentile ignores the transient when the mic opens.
+    const levels = recording.levels.sort((a, b) => a - b);
+    const floor = levels[Math.floor(levels.length / 5)] ?? 0;
+    // Digital silence is below the meter's -60 dB floor. Continuous loud speech may have no quiet gap.
+    recording.threshold = Math.min(MIC_SPEECH_LEVEL, 2.5 * Math.max(0.001, floor));
+  }
+  if (level > recording.threshold) {
+    recording.sendAt = Math.min(recording.hardStop, Math.max(recording.sendAt, now + TAP_PAUSE_MS));
+  }
+  return Math.min(100, recording.sendAt - now);
+}
+
+/** A held Tap owns the clock until release. Then each response owns it from request through completion. */
+function watchTurnDeadline(call) {
+  if (!access.voiceRelay) return;
+  let phase = "idle", owner = null;
+  if (call.mic.held) {
+    if (call.mic.tapRecording) {
+      phase = "recording";
+      owner = call.mic.tapRecording;
     }
-    if (now < sendAt) {
-      call.mic.tapTimer = setTimeout(sample, Math.min(100, sendAt - now));
+  } else if (call.response) {
+    owner = call.response;
+    phase = owner.id ? "responding" : "requested";
+  } else if (call.link === "live" && call.turn?.autoSentAt != null && call.turn.phase === "settling") {
+    phase = "preparing";
+    owner = call.turn;
+  }
+  if (call.turnDeadline?.phase === phase && call.turnDeadline.owner === owner) return;
+  clearTimeout(call.turnDeadline?.timer);
+  const deadline = call.turnDeadline = { phase, owner };
+  if (phase === "idle") return;
+
+  function tick() {
+    const now = performance.now();
+    if (phase === "recording") {
+      const delay = nextTapSample(owner, now);
+      if (delay <= 0) {
+        const turn = release(call, true);
+        if (turn) turn.autoSentAt = now;
+        step(call);
+        return;
+      }
+      deadline.timer = setTimeout(tick, delay);
       return;
     }
-    const turn = release(call, true);
-    if (turn) {
-      turn.tapReplyTimer = setTimeout(() => {
-        if (!attempt.signal.aborted && call.turn === turn && unfinished(turn)) {
-          stopCall("Call ended because Sidekick didn't reply. Tap to start again.");
-        }
-      }, TAP_REPLY_WAIT_MS);
+
+    let due, reason;
+    if (phase === "preparing") {
+      due = owner.autoSentAt + RESPONSE_WAIT_MS;
+      reason = "Sidekick couldn't send your turn";
+    } else if (phase === "requested") {
+      const { turn } = owner;
+      const unconfirmedTap = turn.autoSentAt != null && !turn.tools.size && !heardSpeech(call, saidSoFar(turn));
+      due = owner.sentAt + (unconfirmedTap ? UNCONFIRMED_TAP_WAIT_MS : RESPONSE_WAIT_MS);
+      reason = "Sidekick didn't reply";
+    } else {
+      due = owner.progressAt + RESPONSE_WAIT_MS;
+      reason = "Sidekick stopped responding";
     }
-    step(call);
+    if (now < due) deadline.timer = setTimeout(tick, due - now);
+    else stopCall(`Call ended because ${reason}. Tap to start again.`);
   }
-  // Listen just before the limit so a brief gap between words doesn't end the turn.
-  call.mic.tapTimer = setTimeout(sample, Math.max(0, limitMs - TAP_PAUSE_MS));
+  tick();
 }
 
 export function endTalking(commit) {
@@ -1675,8 +1745,7 @@ export function endTalking(commit) {
 /** Let go of the talk key: the speech is committed and owes its reply, or (too short, or not committed) dropped. */
 function release(call, commit) {
   const { awaitingSoloRelease } = call.mic;
-  clearTimeout(call.mic.tapTimer);
-  Object.assign(call.mic, { held: false, awaitingSoloRelease: false });
+  Object.assign(call.mic, { held: false, awaitingSoloRelease: false, tapRecording: null });
   applyMic(call);
   if (!commit || performance.now() - call.mic.heldAt < 200) {
     send(call, { type: EVENT.clearInput });
