@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { GENRES, IMAGE_STYLES, isHexColour } from "../public/create/style-options.js";
+import { GENRES, IMAGE_STYLES, isHexColour } from "../../web/create/style-options.js";
 
 export const CREATE_JSON_LIMIT = 25 * 1024 * 1024;
 const TEXT_QUALITY = new Map([
