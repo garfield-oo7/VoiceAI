@@ -723,10 +723,7 @@ export function stopCall(message = "Stopped", state = "idle", { retry = false } 
   for (const id of [...call.lines.keys()]) removeLiveRow(call.lines, id);
   finishSpeech(call);
   clearTimeout(call.micResumeTimer);
-  clearTimeout(call.meterTimer);
-  clearTimeout(call.leaseTimer);
   clearTimeout(call.standbyTimer);
-  endSiteCall(call);
   call.channel?.close();
   call.peer?.close();
   stopTracks(call.micStream);
@@ -765,17 +762,22 @@ function failCall(call, error) {
  * or the call hung up). Each connection meters its own call; a reconnect hangs up the old one and starts a new one.
  */
 function meter(call, attempt, { call: id, paidSeconds }) {
-  clearTimeout(call.meterTimer);
-  call.siteCall = id;
+  if (attempt.signal.aborted) return endSiteCall(id);
+  let meterTimer, leaseTimer;
+  attempt.signal.addEventListener("abort", () => {
+    clearTimeout(meterTimer);
+    clearTimeout(leaseTimer);
+    endSiteCall(id);
+  }, { once: true });
   const current = () => currentCall === call && call.attempt === attempt;
   const keptFor = (seconds) => {
-    clearTimeout(call.leaseTimer);
-    call.leaseTimer = setTimeout(() => {
+    clearTimeout(leaseTimer);
+    leaseTimer = setTimeout(() => {
       if (current()) stopCall("Sidekick couldn't keep the call going. Tap Retry.", "error", { retry: true });
     }, seconds * 1000);
   };
   const nextReport = (seconds) => {
-    call.meterTimer = setTimeout(report, Math.max(1, seconds - METER_LEAD_SECONDS) * 1000);
+    meterTimer = setTimeout(report, Math.max(1, seconds - METER_LEAD_SECONDS) * 1000);
   };
   const report = async () => {
     if (!current()) return;
@@ -800,17 +802,14 @@ function meter(call, attempt, { call: id, paidSeconds }) {
       if (attempt.signal.aborted) return;
       console.warn("Could not report the call's time.", error);
     }
-    if (current()) call.meterTimer = setTimeout(report, METER_RETRY_SECONDS * 1000);
+    if (current()) meterTimer = setTimeout(report, METER_RETRY_SECONDS * 1000);
   };
   keptFor(paidSeconds);
   nextReport(paidSeconds);
 }
 
 /** Ask the Site to hang up this connection's call now, instead of a minute after its reports stop. */
-function endSiteCall(call) {
-  const id = call.siteCall;
-  if (!id) return;
-  call.siteCall = null;
+function endSiteCall(id) {
   // keepalive and no call signal: the request has to outlive the call (and the page, when it is closing).
   api(API.endCall, {
     method: "POST",
@@ -1044,7 +1043,6 @@ function pause(signal, ms) {
 function unlink(call, { lost = false, suspend = false } = {}) {
   const { peer, channel } = call;
   call.attempt.abort();
-  endSiteCall(call);
   call.attempt = new AbortController();
   // A reply still playing is cut where it is: its record keeps only the words heard, so the replay sends only those.
   const speech = call.output && call.speech?.response === call.output.responseId ? call.speech : null;
@@ -1100,8 +1098,8 @@ function takeOptions(call) {
  */
 async function relink(call, { lost = false } = {}) {
   unlink(call, { lost });
-  const { attempt } = call;
   for (let i = 0; i < RETRY_MS.length; i++) {
+    const { attempt } = call;
     if (lost || i) await pause(attempt.signal, RETRY_MS[i]);
     if (currentCall !== call || call.attempt !== attempt) return;
     takeOptions(call);
@@ -1111,9 +1109,8 @@ async function relink(call, { lost = false } = {}) {
     } catch (error) {
       if (currentCall !== call || call.attempt !== attempt) return;
       console.warn("Could not reconnect the voice call.", error);
-      call.channel?.close();
-      call.peer?.close();
       if (error.final || i === RETRY_MS.length - 1) return failCall(call, error);
+      unlink(call);
     }
   }
 }

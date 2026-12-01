@@ -283,7 +283,9 @@ export async function openPeer(call, { options, signal, onMessage, onTrack, onLo
     await peer.setLocalDescription(offer);
     let sdp;
     if (access.voiceRelay) {
-      const relayed = await askSession({ ...options, sdp: offer.sdp }, "sdp", signal);
+      signal.throwIfAborted();
+      // Once sent, collect the call ID even if this attempt ends so its owner can hang it up.
+      const relayed = await askSession({ ...options, sdp: offer.sdp }, "sdp", AbortSignal.timeout(CONNECT_TIMEOUT_MS));
       onPaid?.(relayed);
       sdp = relayed.sdp;
     } else {
