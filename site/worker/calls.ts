@@ -50,26 +50,19 @@ async function hangUpAtOpenAI(env: Cloudflare.Env, id: string) {
   return false;
 }
 
-/**
- * Persist the end request before contacting OpenAI. An ending row uses paid_until as its next retry time.
- * Give this attempt time to finish before a sweep takes over, including if the worker dies during the request.
- */
-async function endCall(env: Cloudflare.Env, id: string, now: number, expiredBy?: number) {
-  const db = database(env);
-  const retryAt = now + 20_000;
-  const live = expiredBy === undefined ? "state = 'live'" : "(state = 'live' AND paid_until <= ?)";
-  const claimed = await db.prepare(
-    `UPDATE calls SET state = 'ending', paid_until = ? WHERE id = ? AND (${live} OR (state = 'ending' AND paid_until <= ?))`,
-  ).bind(retryAt, id, ...(expiredBy === undefined ? [] : [expiredBy]), now).run();
-  if (!claimed.meta.changes) return (await readCall(db, id))?.state === "ended";
-
+/** Finish a persisted end request. A duplicate hangup is safe, including after an interrupted worker invocation. */
+async function finishHangup(env: Cloudflare.Env, id: string) {
   if (await hangUpAtOpenAI(env, id)) {
-    await db.prepare("UPDATE calls SET state = 'ended' WHERE id = ? AND state = 'ending'").bind(id).run();
-    return true;
+    await database(env).prepare("UPDATE calls SET state = 'ended' WHERE id = ? AND state = 'ending'").bind(id).run();
   }
-  await db.prepare("UPDATE calls SET paid_until = 0 WHERE id = ? AND state = 'ending' AND paid_until = ?")
-    .bind(id, retryAt).run();
-  return false;
+}
+
+async function expireCall(env: Cloudflare.Env, id: string, expiredBy?: number) {
+  const claimed = await database(env).prepare(
+    "UPDATE calls SET state = 'ending', paid_until = 0 WHERE id = ? AND state = 'live'" +
+    (expiredBy === undefined ? "" : " AND paid_until <= ?"),
+  ).bind(id, ...(expiredBy === undefined ? [] : [expiredBy])).run();
+  if (claimed.meta.changes) await finishHangup(env, id);
 }
 
 /** Retry pending hangups and end expired calls whenever the worker serves a request. */
@@ -78,9 +71,10 @@ export async function sweep(env: Cloudflare.Env, now = Date.now()) {
   const week = await weekState(env, now);
   const live = week === "open" ? "(state = 'live' AND paid_until <= ?)" : "state = 'live'";
   const { results } = await database(env).prepare(
-    `SELECT id FROM calls WHERE ${live} OR (state = 'ending' AND paid_until <= ?)`,
-  ).bind(...(week === "open" ? [now, now] : [now])).all<{ id: string }>();
-  await Promise.all(results.map(({ id }) => endCall(env, id, now, week === "open" ? now : undefined)));
+    `SELECT id, state FROM calls WHERE ${live} OR state = 'ending'`,
+  ).bind(...(week === "open" ? [now] : [])).all<Pick<Call, "id" | "state">>();
+  await Promise.all(results.map(({ id, state }) =>
+    state === "ending" ? finishHangup(env, id) : expireCall(env, id, week === "open" ? now : undefined)));
 }
 
 export type Created = { ok: true; id: string; sdp: string } | { ok: false; status: number; body: { error?: { code?: string } } };
@@ -127,7 +121,7 @@ export async function reportIn(env: Cloudflare.Env, user: string, id: unknown) {
   const next = verdict(call, now, week);
   if (next === "ended") return callOver();
   if (next === "hang up") {
-    await endCall(env, call.id, now, week === "open" ? now : undefined);
+    await expireCall(env, call.id, week === "open" ? now : undefined);
     return callOver();
   }
   const paidUntil = Math.max(call.paidUntil, now + LEASE_MS);
@@ -138,9 +132,10 @@ export async function reportIn(env: Cloudflare.Env, user: string, id: unknown) {
 
 /** The page ended its call (End, a minute of quiet, the tab closing): hang it up now if it is this user's and live. */
 export async function hangUp(env: Cloudflare.Env, user: string, id: unknown) {
-  const call = typeof id === "string" ? await readCall(database(env), id) : null;
-  if (call?.user === user && call.state !== "ended" && !(await endCall(env, call.id, Date.now()))) {
-    return new Response(null, { status: 202, headers: noStore });
+  if (typeof id === "string") {
+    await database(env).prepare(
+      "UPDATE calls SET state = 'ending', paid_until = 0 WHERE id = ? AND user = ? AND state = 'live'",
+    ).bind(id, user).run();
   }
   return new Response(null, { status: 204, headers: noStore });
 }

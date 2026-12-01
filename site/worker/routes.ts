@@ -43,6 +43,7 @@ async function serve(route: Route, request: Request, env: Cloudflare.Env) {
     const user = visitor(request);
     if (!route.signedIn) return await route.handle(request, env, user ?? "");
     if (!user) return refusal("signIn");
+    if (route.handle === endSession) return await endSession(request, env, user);
     const state = await weekState(env);
     if (state !== "open") return refusal(state);
     return await route.handle(request, env, user);

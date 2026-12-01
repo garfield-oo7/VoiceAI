@@ -6,12 +6,17 @@ import { serverRoute } from "./routes";
 
 const worker = {
   fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext<{ CONNECTORS?: ConnectorBinding }>) {
-    // Sites has no Cron Trigger, so every request the worker serves also hangs up the calls whose pages stopped reporting in.
-    ctx.waitUntil(sweep(env).catch((error) => {
-      console.error("Could not sweep voice calls", error instanceof Error ? error.message : "Unknown error");
-    }));
     const response = serverRoute(request, env);
-    if (response) return response;
+    // The end route persists its request first. Its hangup can then outlive the pagehide response.
+    const sweepAfterRoute = () => sweep(env).catch((error) => {
+      console.error("Could not sweep voice calls", error instanceof Error ? error.message : "Unknown error");
+    });
+    if (response) {
+      const settled = Promise.resolve(response);
+      ctx.waitUntil(settled.then(sweepAfterRoute, sweepAfterRoute));
+      return settled;
+    }
+    ctx.waitUntil(sweepAfterRoute());
     let binding = ctx.props?.CONNECTORS;
     // Local preview emulates the same request-scoped capability. This branch and
     // the auxiliary service binding are absent from production builds.
