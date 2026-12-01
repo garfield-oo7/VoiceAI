@@ -63,9 +63,10 @@ export async function openChatMemory({ storage, locks, history, extract, changed
   const raw = () => JSON.parse(storage.getItem(MEMORY_KEY));
   const save = state => storage.setItem(MEMORY_KEY, JSON.stringify(state));
   const device = await locks.request(MEMORY_KEY, () => {
-    let state = raw();
-    if (!state) {
-      state = { device: crypto.randomUUID(), enabled: true, revision: 0, cutoff: 0, facts: [], done: [], excluded: [] };
+    const state = raw() ?? { device: crypto.randomUUID(), enabled: true, revision: 0, cutoff: 0, facts: [], done: [], excluded: [] };
+    if (state.replayCutoff === undefined) {
+      // Older stores recorded excluded IDs without the time an answer quoting them became private.
+      state.replayCutoff = state.excluded.length ? now() : 0;
       save(state);
     }
     return state.device;
@@ -122,7 +123,8 @@ export async function openChatMemory({ storage, locks, history, extract, changed
     get revision() { return read()?.revision; },
     facts() { const state = read(); return state ? retainedFacts(state, history()) : []; },
     replay(turns) {
-      const cutoff = read()?.cutoff || 0;
+      const state = read();
+      const cutoff = Math.max(state?.cutoff || 0, state?.replayCutoff || 0);
       return cutoff ? turns.filter(turn => turn.at > cutoff) : turns;
     },
     sourceChats() {
@@ -151,11 +153,12 @@ export async function openChatMemory({ storage, locks, history, extract, changed
       await write(state => {
         if (action === "toggle") {
           state.enabled = value === true;
-        } else if (action === "exclude") {
+        } else if (action === "exclude" || action === "evict") {
           if (state.excluded.includes(id)) return false;
           state.excluded.push(id);
           state.facts = state.facts.filter(fact => fact.chatId !== id);
-          return;
+          if (action === "evict") return;
+          state.replayCutoff = Math.max(state.replayCutoff, now());
         } else {
           const fact = state.facts.find(entry => entry.id === id);
           if (action === "clear") state.facts = [];

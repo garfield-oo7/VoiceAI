@@ -368,7 +368,7 @@ export function saveHistory() {
   } catch (error) {
     console.warn("Could not save history.", error);
   }
-  for (const chat of evicted) void chatMemory?.change("exclude", chat.id);
+  for (const chat of evicted) void chatMemory?.change("evict", chat.id);
   hooks.renderHistory();
 }
 

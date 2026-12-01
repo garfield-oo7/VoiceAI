@@ -123,14 +123,16 @@ test("the server bounds private context and supplies it as data", () => {
   assert.equal(memoryMessage(null), null);
 });
 
-test("a deleted or evicted source cannot contribute facts even when a stale tab puts the transcript back", async () => {
+test("eviction keeps other chats replayable and blocks recall if a stale tab restores the source", async () => {
   const { memory, chats } = await fixture();
   await memory.checkpoint();
   const sources = new Set();
   memory.context("new", "", sources);
   const [chat] = chats.splice(0);
   assert.ok(memory.lostSource(sources));
-  await memory.change("exclude", chat.id);
+  const turns = [{ role: "user", text: "A new topic", at: 9 }];
+  await memory.change("evict", chat.id);
+  assert.deepEqual(memory.replay(turns), turns);
   chats.push(chat);
   await memory.checkpoint();
   assert.ok(memory.lostSource(sources));
