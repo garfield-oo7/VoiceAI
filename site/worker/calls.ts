@@ -64,7 +64,7 @@ async function expireCall(env: Cloudflare.Env, id: string, expiredBy?: number) {
 }
 
 /** Retry pending hangups and end expired calls whenever the worker serves a request. */
-export async function sweep(env: Cloudflare.Env, now = Date.now()) {
+async function sweep(env: Cloudflare.Env, now = Date.now()) {
   if (!env.DB || !apiKey(env)) return;
   const week = await weekState(env, now);
   const live = week === "open" ? "(state = 'live' AND paid_until <= ?)" : "state = 'live'";
@@ -73,6 +73,12 @@ export async function sweep(env: Cloudflare.Env, now = Date.now()) {
   ).bind(...(week === "open" ? [now] : [])).all<Pick<Call, "id" | "state">>();
   await Promise.all(results.map(({ id, state }) =>
     state === "ending" ? finishHangup(env, id) : expireCall(env, id, week === "open" ? now : undefined)));
+}
+
+export function scheduleSweep(env: Cloudflare.Env, ctx: ExecutionContext) {
+  ctx.waitUntil(sweep(env).catch((error) => {
+    console.error("Could not sweep voice calls", error instanceof Error ? error.message : "Unknown error");
+  }));
 }
 
 export type Created = { ok: true; id: string; sdp: string } | { ok: false; status: number; body: { error?: { code?: string } } };
@@ -130,11 +136,12 @@ export async function reportIn(env: Cloudflare.Env, user: string, id: unknown) {
 }
 
 /** The page ended its call (End, a minute of quiet, the tab closing): hang it up now if it is this user's and live. */
-export async function hangUp(env: Cloudflare.Env, user: string, id: unknown) {
+export async function hangUp(env: Cloudflare.Env, user: string, id: unknown, ctx: ExecutionContext) {
   if (typeof id === "string") {
-    await database(env).prepare(
+    const ending = await database(env).prepare(
       "UPDATE calls SET state = 'ending', paid_until = 0 WHERE id = ? AND user = ? AND state = 'live'",
     ).bind(id, user).run();
+    if (ending.meta.changes && apiKey(env)) ctx.waitUntil(finishHangup(env, id));
   }
   return new Response(null, { status: 204, headers: noStore });
 }

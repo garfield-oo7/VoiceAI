@@ -5,7 +5,7 @@ import {
   rejectedModel, voiceInstructions,
 } from "../lib/assistant.mjs";
 import { FALLBACK_MODEL, realtimeAudio, realtimeOptions } from "../lib/realtime-options.mjs";
-import { CALLS, admitCall, hangUp, reportIn, type Created } from "./calls";
+import { CALLS, admitCall, hangUp, reportIn, scheduleSweep, type Created } from "./calls";
 import { NOTICE, SIGN_IN, SIGN_OUT, pause, refusal, spendLimitReached, visitor, weekState } from "./open-week";
 import { NotSent, apiKey, openai, paidFetch } from "./openai";
 
@@ -60,8 +60,9 @@ async function readJson(request: Request, limit: number): Promise<{ value: unkno
 }
 
 /** OpenAI answered that the project's spend limit is reached: pause the week and say so. */
-async function paused(env: Cloudflare.Env) {
+async function paused(env: Cloudflare.Env, ctx: ExecutionContext) {
   await pause(env);
+  scheduleSweep(env, ctx);
   return refusal("paused");
 }
 
@@ -141,7 +142,7 @@ function reloadRequired() {
  * Start a voice call: the page posts its options and SDP offer; the worker opens the call on the owner's key and
  * answers with the SDP answer, the call's id, and how many seconds it runs without a report. Nothing here can open a second call.
  */
-export async function startSession(request: Request, env: Cloudflare.Env, user: string) {
+export async function startSession(request: Request, env: Cloudflare.Env, user: string, ctx: ExecutionContext) {
   if (!apiKey(env)) return Response.json({ error: "OPENAI_API_KEY not set" }, { status: 503, headers: noStore });
   const read = await readJson(request, LOOKUP_BODY_LIMIT);
   if (read instanceof Response) return read;
@@ -160,12 +161,15 @@ export async function startSession(request: Request, env: Cloudflare.Env, user: 
     if (admitted.ok) {
       const { call, sdp } = admitted;
       const paidSeconds = Math.floor((call.paidUntil - Date.now()) / 1000);
-      if (call.paidUntil <= Date.now()) return refusal("ended");
+      if (call.paidUntil <= Date.now()) {
+        await hangUp(env, user, call.id, ctx);
+        return refusal("ended");
+      }
       return Response.json({ sdp, call: call.id, paidSeconds }, { headers: noStore });
     }
     const failure = admitted.failure as Extract<Created, { ok: false }>;
     console.error("Realtime call request failed", failure.status, failure.body.error?.code);
-    if (spendLimitReached(failure.status, failure.body.error?.code)) return await paused(env);
+    if (spendLimitReached(failure.status, failure.body.error?.code)) return await paused(env, ctx);
   } catch (error) {
     if (error instanceof NotSent && error.refusal) return error.refusal;
     console.error("Realtime call request failed", error instanceof Error ? error.name : "UnknownError");
@@ -174,22 +178,22 @@ export async function startSession(request: Request, env: Cloudflare.Env, user: 
 }
 
 /** A live call's page reporting in with `{ call }`: see reportIn. A report that names no call of this user's gets nothing. */
-export async function heartbeat(request: Request, env: Cloudflare.Env, user: string) {
+export async function heartbeat(request: Request, env: Cloudflare.Env, user: string, ctx: ExecutionContext) {
   const read = await readJson(request, LOOKUP_BODY_LIMIT);
   if (read instanceof Response) return read;
   const id = (read.value as { call?: unknown } | null)?.call;
   if (!standbyClient.safeParse(read.value).success) {
-    await hangUp(env, user, id);
+    await hangUp(env, user, id, ctx);
     return reloadRequired();
   }
   return reportIn(env, user, id);
 }
 
 /** The page ended its call `{ call }`: see hangUp. */
-export async function endSession(request: Request, env: Cloudflare.Env, user: string) {
+export async function endSession(request: Request, env: Cloudflare.Env, user: string, ctx: ExecutionContext) {
   const read = await readJson(request, LOOKUP_BODY_LIMIT);
   if (read instanceof Response) return read;
-  return hangUp(env, user, (read.value as { call?: unknown } | null)?.call);
+  return hangUp(env, user, (read.value as { call?: unknown } | null)?.call, ctx);
 }
 
 /**
@@ -244,7 +248,7 @@ export async function getWeather(request: Request) {
 }
 
 /** The voice call's web lookup: { answer, sources }. */
-export async function lookupRoute(request: Request, env: Cloudflare.Env) {
+export async function lookupRoute(request: Request, env: Cloudflare.Env, _user: string, ctx: ExecutionContext) {
   const key = apiKey(env);
   if (!key) return Response.json({ error: "OPENAI_API_KEY not set" }, { status: 503, headers: noStore });
   const read = await readJson(request, LOOKUP_BODY_LIMIT);
@@ -265,7 +269,7 @@ export async function lookupRoute(request: Request, env: Cloudflare.Env) {
     const failure = error as { name?: string; openai?: { status: number; code?: string } };
     if (error instanceof NotSent && error.refusal) return error.refusal;
     console.error("Lookup failed", failure.name, failure.openai?.status, failure.openai?.code);
-    if (failure.openai && spendLimitReached(failure.openai.status, failure.openai.code)) return await paused(env);
+    if (failure.openai && spendLimitReached(failure.openai.status, failure.openai.code)) return await paused(env, ctx);
     if (failure.name === "TimeoutError") return Response.json({ error: "The lookup took too long." }, { status: 504, headers: noStore });
     return Response.json({ error: "Could not look that up right now." }, { status: 502, headers: noStore });
   }
@@ -281,7 +285,7 @@ type ToolCall = { type: "function_call"; name: string; arguments: string; call_i
  * Typed chat with web search and the weather; a camera image can be saved to the visitor's scrapbook. Each round may
  * search the web once.
  */
-export async function chat(request: Request, env: Cloudflare.Env) {
+export async function chat(request: Request, env: Cloudflare.Env, _user: string, ctx: ExecutionContext) {
   const key = apiKey(env);
   if (!key) return Response.json({ error: "OPENAI_API_KEY not set" }, { status: 503, headers: noStore });
   const read = await readJson(request, CHAT_BODY_LIMIT);
@@ -348,6 +352,6 @@ export async function chat(request: Request, env: Cloudflare.Env) {
     }
     return Response.json({ error: "Sidekick could not reply. Try again." }, { status: 502, headers: noStore });
   }
-  if (result && spendLimitReached(result.status, result.body.error?.code)) return await paused(env);
+  if (result && spendLimitReached(result.status, result.body.error?.code)) return await paused(env, ctx);
   return Response.json({ error: "Sidekick could not reply. Try again." }, { status: 502, headers: noStore });
 }
