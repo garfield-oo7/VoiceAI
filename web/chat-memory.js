@@ -1,0 +1,161 @@
+// Only the Express owner opens this device store. Chat history owns the evidence.
+export const MEMORY_KEY = "sidekick.chatMemory";
+const MAX_FACTS = 16;
+const MAX_BATCH = 12;
+const clean = (value, max) => typeof value === "string" ? value.trim().slice(0, max) : "";
+const normalize = text => text.normalize("NFKC").toLocaleLowerCase();
+const stopWords = new Set("a an am and are at can did do does for from have how i in is it me my of on our that the to was we what whats you your".split(" "));
+
+function words(text) {
+  return (normalize(text).match(/[\p{L}\p{N}]+/gu) || [])
+    .filter(word => word.length > 1 && !stopWords.has(word))
+    .map(word => ["named", "called", "names"].includes(word) ? "name" : word);
+}
+
+function evidence(chats, state) {
+  return chats.flatMap(chat => chat.turns.filter(turn =>
+    turn.role === "user" && turn.memoryId && !turn.provisional && turn.at > state.cutoff && turn.text?.trim()
+  ).map(turn => ({ id: turn.memoryId, chatId: chat.id, at: turn.at, text: turn.text })));
+}
+
+function retainedFacts(state, chats) {
+  const sources = new Set(chats.flatMap(chat => chat.turns.map(turn => turn.memoryId)));
+  return state.facts.filter(fact => sources.has(fact.source));
+}
+
+export function rankExcerpts(rows, query, activeId) {
+  const terms = new Set(words(clean(query, 500)));
+  if (!terms.size) return [];
+  const matches = [];
+  for (const row of rows) {
+    if (row.chatId === activeId) continue;
+    const tokens = new Set(words(row.text));
+    const hits = [...terms].filter(term => tokens.has(term));
+    if (!hits.length) continue;
+    const phrase = normalize(query.trim());
+    const full = normalize(row.text);
+    const score = hits.length + (full.includes(phrase) ? 1 : 0);
+    const first = Math.max(0, full.indexOf(hits[0]) - 90);
+    matches.push({ score, chatId: row.chatId, source: row.id, at: row.at, role: "user", text: row.text.slice(first, first + 320) });
+  }
+  return matches.sort((a, b) => b.score - a.score || b.at - a.at).slice(0, 3).map(({ score, ...match }) => match);
+}
+
+function mergeFacts(facts, changes, rows) {
+  for (const change of changes) {
+    const source = rows.find(row => row.id === change?.source);
+    const key = clean(change?.key, 64).toLowerCase();
+    const text = clean(change?.text, 160);
+    const quote = clean(change?.quote, 240);
+    if (!source || !key || !text || !quote || !source.text.includes(quote)) continue;
+    const previous = facts.find(fact => fact.key === key || normalize(fact.text) === normalize(text));
+    if (previous?.edited || previous?.at > source.at) continue;
+    const entry = { id: previous?.id || crypto.randomUUID(), key, text, source: source.id, chatId: source.chatId, at: source.at };
+    if (previous) facts.splice(facts.indexOf(previous), 1);
+    facts.unshift(entry);
+  }
+  facts.sort((a, b) => Number(!!b.edited) - Number(!!a.edited) || b.at - a.at);
+  facts.splice(MAX_FACTS);
+}
+
+/** A lock covers read/modify/write across tabs. Extraction holds a separate lock, so forgetting never waits for Luna. */
+export async function openChatMemory({ storage, locks, history, extract, changed = () => {}, now = Date.now }) {
+  const raw = () => JSON.parse(storage.getItem(MEMORY_KEY));
+  const save = state => storage.setItem(MEMORY_KEY, JSON.stringify(state));
+  const device = await locks.request(MEMORY_KEY, () => {
+    let state = raw();
+    if (!state) {
+      state = { device: crypto.randomUUID(), enabled: true, revision: 0, cutoff: 0, facts: [], done: [] };
+      save(state);
+    }
+    return state.device;
+  });
+  function read() {
+    const state = raw();
+    return state?.device === device ? state : null;
+  }
+  async function write(update) {
+    return locks.request(MEMORY_KEY, () => {
+      const state = read();
+      if (!state || update(state) === false) return;
+      save(state);
+      changed();
+    });
+  }
+  let job;
+  async function checkpoint() {
+    await locks.request(MEMORY_KEY + ".extract", { ifAvailable: true }, async lock => {
+      if (!lock) return;
+      for (;;) {
+        const state = read();
+        if (!state?.enabled) return;
+        const chats = history();
+        const rows = evidence(chats, state).filter(row => !state.done.includes(row.id)).sort((a, b) => a.at - b.at);
+        if (!rows.length) return;
+        const batch = rows.filter(row => row.chatId === rows[0].chatId).slice(0, MAX_BATCH)
+          .map(row => ({ ...row, text: row.text.slice(0, 1600) }));
+        job = new AbortController();
+        let result;
+        try {
+          result = await extract(batch.map(({ id, text }) => ({ id, text })), retainedFacts(state, chats)
+            .map(({ key, text }) => ({ key, text })), job.signal);
+        } finally {
+          job = null;
+        }
+        if (!Array.isArray(result)) return;
+        await write(current => {
+          if (!current.enabled || current.revision !== state.revision) return false;
+          const fresh = history();
+          const available = new Map(evidence(fresh, current).map(row => [row.id, row]));
+          const valid = batch.filter(row => available.get(row.id)?.text.slice(0, 1600) === row.text);
+          current.facts = retainedFacts(current, fresh);
+          mergeFacts(current.facts, result, valid);
+          current.done = [...new Set([...current.done.filter(id => available.has(id)), ...valid.map(row => row.id)])];
+        });
+      }
+    });
+  }
+  return {
+    get enabled() { return read()?.enabled === true; },
+    get revision() { return read()?.revision; },
+    facts() { const state = read(); return state ? retainedFacts(state, history()) : []; },
+    replay(turns) {
+      const cutoff = read()?.cutoff || 0;
+      return cutoff ? turns.filter(turn => turn.at > cutoff) : turns;
+    },
+    context(activeId, query = "") {
+      const state = read();
+      if (!state?.enabled) return;
+      const chats = history();
+      return {
+        facts: retainedFacts(state, chats).map(({ text }) => text),
+        excerpts: rankExcerpts(evidence(chats, state), query, activeId),
+      };
+    },
+    checkpoint,
+    abort() { job?.abort(); },
+    async change(action, id, value) {
+      job?.abort();
+      await write(state => {
+        if (action === "toggle") {
+          state.enabled = value === true;
+        } else {
+          const fact = state.facts.find(entry => entry.id === id);
+          if (action === "clear") state.facts = [];
+          else if (!fact) return false;
+          else if (action === "edit" && clean(value, 160)) Object.assign(fact, { text: clean(value, 160), edited: true });
+          else if (action === "forget") state.facts = state.facts.filter(entry => entry.id !== id);
+          else return false;
+          // Repeated mentions and paraphrases in any older conversation must stay out of recall and extraction.
+          state.cutoff = Math.max(state.cutoff, now());
+          state.done = [];
+        }
+        state.revision++;
+      });
+    },
+    async wipe() {
+      job?.abort();
+      await locks.request(MEMORY_KEY, () => { if (read()) storage.removeItem(MEMORY_KEY); });
+    },
+  };
+}

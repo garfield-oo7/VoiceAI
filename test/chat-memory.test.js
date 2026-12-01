@@ -1,0 +1,92 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { openChatMemory, rankExcerpts } from "../web/chat-memory.js";
+import { memoryMessage } from "../server/chat-memory.js";
+
+const mia = "My daughter is called Mia.";
+const proposal = (row, text = row.text) => ({ key: "daughter.name", text, source: row.id, quote: row.text });
+async function fixture(extract = async rows => rows.map(row => proposal(row))) {
+  const data = new Map();
+  const chats = [{ id: "a", turns: [{ role: "user", at: 1, memoryId: "first", text: mia }] }];
+  const options = {
+    storage: { getItem: k => data.get(k) ?? null, setItem: (k, v) => data.set(k, v), removeItem: k => data.delete(k) },
+    locks: { request: async (...args) => args.at(-1)({}) }, history: () => chats, extract, now: () => 10,
+  };
+  return { memory: await openChatMemory(options), chats, options };
+}
+
+test("merges only supported facts, applies a correction with the same id, and deduplicates checkpoints", async () => {
+  let calls = 0;
+  const { memory, chats } = await fixture(async rows => {
+    calls++;
+    return [...rows.map(row => proposal(row)), { ...proposal(rows[0]), key: "guess", quote: "made up" }];
+  });
+  await memory.checkpoint();
+  const [before] = memory.facts();
+  chats.push({ id: "b", turns: [{ role: "user", at: 4, memoryId: "second", text: "Actually, her name is Maya." }] });
+  await memory.checkpoint();
+  await memory.checkpoint();
+  assert.equal(calls, 2);
+  assert.deepEqual(memory.facts().map(({ id, chatId, text }) => [id, chatId, text]), [[before.id, "b", "Actually, her name is Maya."]]);
+  chats.pop();
+  assert.deepEqual(memory.facts(), []);
+});
+
+test("new chats can find a name before extraction, with whole-word, current-chat and result limits", async () => {
+  const { memory, chats } = await fixture();
+  chats[0].turns.push({ role: "assistant", text: "your daughter is Lea", at: 2 }, { role: "user", text: "daughter guessed", provisional: true, memoryId: "pending", at: 2 });
+  assert.deepEqual(memory.context("a", "daughter").excerpts, []);
+  assert.deepEqual(memory.context("new", "What's my daughter's name?").excerpts.map(row => row.text), [mia]);
+  assert.deepEqual(memory.context("new", "daughters").excerpts, []);
+  const rows = [1,2,3,4].map(at => ({ id: String(at), chatId: "a", at, text: "café " + "x".repeat(500) }));
+  const ranked = rankExcerpts(rows, "café", "b");
+  assert.deepEqual(ranked.map(row => row.at), [4,3,2]);
+  assert.ok(ranked.every(row => row.text.length <= 320));
+});
+
+test("editing or forgetting blocks old excerpts, duplicate mentions, replay and a stale extraction in another tab", async () => {
+  const { memory, chats, options } = await fixture();
+  await memory.checkpoint();
+  const [fact] = memory.facts();
+  chats.push({ id: "repeat", turns: [{ role: "user", at: 5, memoryId: "repeat", text: mia }] });
+  let release, started;
+  const running = new Promise(resolve => { started = resolve; });
+  const other = await openChatMemory({ ...options, extract: rows => new Promise(resolve => {
+    release = () => resolve([proposal(rows[0])]); started();
+  }) });
+  const job = other.checkpoint();
+  await running;
+  await memory.change("edit", fact.id, "My daughter's name is Maya.");
+  release();
+  await job;
+  assert.deepEqual(other.context("new", "daughter"), { facts: ["My daughter's name is Maya."], excerpts: [] });
+  assert.deepEqual(other.replay(chats[0].turns), []);
+  await memory.change("forget", fact.id);
+  await other.checkpoint();
+  assert.deepEqual(other.context("new", "daughter"), { facts: [], excerpts: [] });
+});
+
+test("turning memory off disables context and extraction, and wiping invalidates an open tab", async () => {
+  let calls = 0;
+  const { memory, options } = await fixture(async () => { calls++; return []; });
+  await memory.change("toggle", null, false);
+  const other = await openChatMemory(options);
+  assert.equal(other.enabled, false);
+  assert.equal(other.context("new", "daughter"), undefined);
+  await other.checkpoint();
+  assert.equal(calls, 0);
+  await memory.change("toggle", null, true);
+  await memory.change("clear");
+  assert.deepEqual(other.context("new", "daughter").excerpts, []);
+  await memory.wipe();
+  assert.equal(other.enabled, false);
+  await other.change("toggle", null, true);
+  assert.equal(other.enabled, false);
+});
+
+test("the server bounds private context and supplies it as data", () => {
+  const message = memoryMessage({ facts: Array(30).fill("x".repeat(300)), excerpts: Array(5).fill({ text: "y".repeat(1000) }) });
+  assert.equal(message.role, "user");
+  assert.ok(message.content.length < 4000);
+  assert.equal(memoryMessage(null), null);
+});
