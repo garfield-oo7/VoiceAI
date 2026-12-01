@@ -903,6 +903,14 @@ async function connect(call, { fresh = false } = {}) {
     }
   }, MIC_PROMPT_MS);
   const mic = callMic(call, attempt);
+  if (access.voiceRelay) {
+    try {
+      await mic;
+    } finally {
+      clearTimeout(asking);
+    }
+    if (!current()) return;
+  }
   // The peer was reported lost before the call went live (it dropped while the mic prompt was up). Not latched in
   // transport.js: a peer that comes back is used, and a later drop is still reported.
   let lostEarly = false;
