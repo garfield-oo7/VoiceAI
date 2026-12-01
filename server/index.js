@@ -12,7 +12,7 @@ import { BRIEF_SCHEMA } from "./book/brief.js";
 import { CONTENT_RULE } from "./book/openai.js";
 import { getJob } from "./book/store.js";
 import { CREATE_JSON_LIMIT } from "../site/lib/create.mjs";
-import { LIVE_MODEL, liveOffer } from "../site/lib/live-options.mjs";
+import { negotiateLive } from "./live-session.js";
 import { FALLBACK_MODEL, realtimeAudio, realtimeOptions } from "../site/lib/realtime-options.mjs";
 import {
   CHAT_INSTRUCTIONS, CHAT_ROUNDS, INSTRUCTIONS, LOOKUP_TOOL, MEMORY_TOOL, OPENAI_API, TEXT_FALLBACK_MODEL, TEXT_MODEL,
@@ -137,35 +137,16 @@ function keyRejected(res) {
 app.post("/session", express.json(), stillOpen, async (req, res) => {
   res.set("Cache-Control", "no-store");
   const { env } = req.principal;
+  if (req.body?.kind === "live") {
+    const result = await negotiateLive(req.principal, req.body, async id => {
+      const book = await interviewFor(id, req.principal);
+      return book && { instructions: interviewInstructions(book.look, { voice: true }), tool: CREATE_BOOK_TOOL };
+    });
+    return res.status(result.status).json(result.body);
+  }
   const apiKey = env.OPENAI_API_KEY?.trim();
   if (!apiKey) {
     return res.status(503).json({ error: "OPENAI_API_KEY not set" });
-  }
-
-  if (req.body?.kind === "live") {
-    if (req.principal.kind !== "owner") return res.status(403).json({ error: "Live requires an owner session." });
-    const body = req.body;
-    if (body.liveBeta !== true || body.pushToTalk !== false || typeof body.sdp !== "string" ||
-        !body.sdp.startsWith("v=0") || body.sdp.length > 16000) {
-      return res.status(400).json({ error: "Invalid Live offer." });
-    }
-    try {
-      const book = body.bookId && await interviewFor(body.bookId, req.principal);
-      const interview = book && { instructions: interviewInstructions(book.look, { voice: true }), tool: CREATE_BOOK_TOOL };
-      const response = await fetch(OPENAI_API + "/live/sessions", {
-        method: "POST", headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify(liveOffer(body, interview)), signal: AbortSignal.timeout(15000),
-      });
-      const answer = await response.json();
-      if (response.ok && typeof answer.session?.id === "string" && answer.session.id &&
-          answer.transport?.type === "webrtc" && typeof answer.transport.sdp === "string" && answer.transport.sdp.startsWith("v=0")) {
-        return res.json({ kind: "live", model: LIVE_MODEL, call: answer.session.id, sdp: answer.transport.sdp });
-      }
-      console.warn("Live session request failed.", response.status, answer.error?.code);
-    } catch (error) {
-      console.warn("Live session request failed.", error.name);
-    }
-    return res.status(502).json({ error: "Could not start Live. Try again or turn off Live (beta)." });
   }
 
   const options = realtimeOptions(req.body, env.OPENAI_REALTIME_MODEL);
