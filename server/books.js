@@ -160,6 +160,9 @@ router.delete("/:id/assets/:assetId", withBook, async (req, res) => {
   res.json({ removed: removed.id, assets: req.job.assets.length, look: Boolean(req.job.look) });
 });
 
+/** Books whose make has been accepted and whose run has not started yet. */
+const starting = new Set();
+
 /**
  * Start (or resume) making `principal`'s book from a confirmed brief, on their keys. Idempotent. Throws a 4xx error for
  * bad input or a guest over their budget, who is charged a book for each new plan (a draft or a changed brief). A
@@ -168,12 +171,15 @@ router.delete("/:id/assets/:assetId", withBook, async (req, res) => {
 export async function makeBook(id, value, principal) {
   const job = await getJob(id, principal);
   if (!job) throw badRequest("No such book.", 404);
-  const brief = parseBrief(value);
+  // No brief: make again from the saved one (the reader's Try again on a book with failed parts).
+  const brief = value === undefined && job.brief ? job.brief : parseBrief(value);
   if (job.status === "ready" && !job.steps.some((item) => item.state === "failed")) return "ready";
-  if (job.status === "making" && isRunning(job.id)) return "making";
+  // From here to start() is one make: a second request for the book meanwhile joins it, so it charges nothing.
+  if (starting.has(job.id) || (job.status === "making" && isRunning(job.id))) return "making";
   if (!job.assets.length && !brief.story) throw badRequest("Upload a photo, video or story first.");
   const fresh = job.status === "draft" || JSON.stringify(job.brief) !== JSON.stringify(brief);
   const run = begin(principal, { job: true });
+  starting.add(job.id);
   try {
     if (fresh) spend(principal, "books");
     await update(job.id, (saved) => {
@@ -184,6 +190,8 @@ export async function makeBook(id, value, principal) {
   } catch (error) {
     run.end();
     throw error;
+  } finally {
+    starting.delete(job.id);
   }
   void run.end(start(job.id, { env: principal.env, signal: run.signal }));
   return "making";

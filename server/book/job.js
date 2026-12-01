@@ -216,10 +216,15 @@ async function run(id, { env: callerEnv, signal }) {
   const job = await loadJob(id);
   const find = (kind) => job.steps.find((item) => item.kind === kind);
   if (find("research")) {
+    const before = find("research").state;
     await runStep(job, find("research"), async () => {
       const found = await research(job, env);
       await update(id, () => { job.research = found; });
     }, signal);
+    // The plan is written from the research: research that succeeds only now (a retry) needs a new plan to use it.
+    if (before !== "done" && find("research").state === "done" && find("planning").state === "done") {
+      await update(id, () => { find("planning").state = "pending"; });
+    }
   }
   const planned = await runStep(job, find("planning"), async () => {
     const book = await planBook(job, assetsDir(id), env);
