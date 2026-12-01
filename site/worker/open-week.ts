@@ -2,7 +2,7 @@
 // ChatGPT visitor and an open week. There are no daily limits: the OpenAI project's spend limit bounds the spending,
 // and when OpenAI says it is reached, the Site pauses.
 //
-// OPEN_UNTIL (a Site setting, not code) is when the week ends, as an ISO date-time such as 2026-12-09T00:00:00+08:00.
+// OPEN_UNTIL (a Site setting, not code) is when the week ends, as an ISO date-time such as 2026-12-13T00:00:00+08:00.
 // Unset or unreadable counts as ended, so a missing setting never spends.
 
 /** After OpenAI answers that the project's spend limit is reached, the Site waits this long before asking it again. */
