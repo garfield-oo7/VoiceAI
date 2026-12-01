@@ -1,6 +1,6 @@
-// The Site records each OpenAI call in D1. A live lease can renew until OPEN_UNTIL.
+// The Site records each OpenAI call in D1. Heartbeats can renew only through the last verified activity deadline.
 // An ending call stays eligible for cleanup until OpenAI confirms the hangup.
-import { database, singaporeDay, weekState, type WeekState } from "./open-week";
+import { database, singaporeDay, weekState } from "./open-week";
 import { apiKey, openai } from "./openai";
 
 export const CALLS = {
@@ -12,26 +12,13 @@ export const CALLS = {
 
 /** A row of the calls table. `paidUntil` (the paid_until column) is when the call is hung up unless its page reports in. */
 export type Call = { id: string; user: string; day: string; paidUntil: number; state: "live" | "ending" | "ended" };
-type Verdict = "ended" | "hang up" | "renew";
 
 const LEASE_MS = CALLS.leaseSeconds * 1000;
 const HANGUP_TIMEOUT_MS = 15_000;
 // Allow the upstream timeout to settle before another worker takes over.
 const HANGUP_CLAIM_MS = HANGUP_TIMEOUT_MS + 5_000;
-const D1_NOW_MS = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+export const D1_NOW_MS = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const noStore = { "Cache-Control": "no-store" };
-
-/** What happens to `call` now: it has ended; it is hung up (its page stopped reporting in, or the week closed or paused); or it runs on. */
-export function verdict(call: Call, now: number, week: WeekState): Verdict {
-  if (call.state !== "live") return "ended";
-  return week !== "open" || call.paidUntil <= now ? "hang up" : "renew";
-}
-
-const COLUMNS = "id, user, day, paid_until AS paidUntil, state";
-
-function readCall(db: D1Database, id: string) {
-  return db.prepare(`SELECT ${COLUMNS} FROM calls WHERE id = ?`).bind(id).first<Call>();
-}
 
 /**
  * Hang up a Realtime call at OpenAI: true once it is over there (hung up now, or already gone). Hanging up a call the
@@ -72,11 +59,11 @@ async function finishHangup(env: Cloudflare.Env, id: string) {
   ).bind(ended ? "ended" : "ending", id, claimUntil).run();
 }
 
-async function expireCall(env: Cloudflare.Env, id: string, expiredBy?: number) {
+export async function expireCall(env: Cloudflare.Env, id: string, expiredBy?: number, user?: string) {
   const claimed = await database(env).prepare(
-    "UPDATE calls SET state = 'ending', paid_until = 0 WHERE id = ? AND state = 'live'" +
-    (expiredBy === undefined ? "" : " AND paid_until <= ?"),
-  ).bind(id, ...(expiredBy === undefined ? [] : [expiredBy])).run();
+    `UPDATE calls SET state = 'ending', paid_until = 0 WHERE id = ?1 AND state = 'live'
+     AND (?2 IS NULL OR paid_until <= ?2) AND (?3 IS NULL OR user = ?3)`,
+  ).bind(id, expiredBy ?? null, user ?? null).run();
   if (claimed.meta.changes) await finishHangup(env, id);
 }
 
@@ -106,20 +93,18 @@ export async function admitCall(
 ): Promise<{ ok: true; call: Call; sdp: string } | { ok: false; failure: Created }> {
   const created = await create();
   if (!created.ok) return { ok: false, failure: created };
-  const call: Call = { id: created.id, user, day: singaporeDay(), paidUntil: Math.min(Date.now() + LEASE_MS, Date.parse(env.OPEN_UNTIL ?? "")), state: "live" };
+  const now = Date.now();
+  const standbyUntil = now + CALLS.idleEndSeconds * 1000;
+  const leaseUntil = Math.min(now + LEASE_MS, Date.parse(env.OPEN_UNTIL ?? ""));
+  const call: Call = { id: created.id, user, day: singaporeDay(now), paidUntil: Math.min(leaseUntil, standbyUntil), state: "live" };
   try {
-    await database(env).prepare("INSERT INTO calls (id, user, day, paid_until, state) VALUES (?, ?, ?, ?, 'live')")
-      .bind(call.id, call.user, call.day, call.paidUntil).run();
+    await database(env).prepare("INSERT INTO calls (id, user, day, paid_until, lease_until, standby_until, state) VALUES (?, ?, ?, ?, ?, ?, 'live')")
+      .bind(call.id, call.user, call.day, call.paidUntil, leaseUntil, standbyUntil).run();
   } catch (error) {
     await hangUpAtOpenAI(env, call.id);
     throw error;
   }
   return { ok: true, call, sdp: created.sdp };
-}
-
-/** Remaining lease time in the units expected by the page. */
-function untilAnswer(call: Call, now: number) {
-  return Response.json({ paidSeconds: Math.max(0, Math.floor((call.paidUntil - now) / 1000)) }, { headers: noStore });
 }
 
 function callOver() {
@@ -134,22 +119,28 @@ function callOver() {
  * not this user's, answers 409, final.
  */
 export async function reportIn(env: Cloudflare.Env, user: string, id: unknown) {
-  const db = database(env);
-  const now = Date.now();
-  const call = typeof id === "string" ? await readCall(db, id) : null;
-  if (!call || call.user !== user) return callOver();
-  const week = await weekState(env, now);
-  const next = verdict(call, now, week);
-  if (next === "ended") return callOver();
-  if (next === "hang up") {
-    await expireCall(env, call.id, week === "open" ? now : undefined);
+  if (typeof id !== "string") return callOver();
+  if (await weekState(env) !== "open") {
+    await expireCall(env, id, undefined, user);
     return callOver();
   }
+  const db = database(env);
   const closesAt = Date.parse(env.OPEN_UNTIL ?? "");
-  const paidUntil = Math.min(Math.max(call.paidUntil, now + LEASE_MS), closesAt);
-  const renewed = await db.prepare("UPDATE calls SET paid_until = MIN(MAX(paid_until, ?), ?) WHERE id = ? AND state = 'live'")
-    .bind(paidUntil, closesAt, call.id).run();
-  return renewed.meta.changes ? untilAnswer({ ...call, paidUntil }, Date.now()) : callOver();
+  // A previous Worker may have inserted this row without a standby deadline during rollout.
+  // Its existing paid time is the last grant we can verify.
+  const reportedAt = Date.now();
+  const renewed = await db.prepare(
+    `UPDATE calls SET paid_until = MIN(MAX(COALESCE(lease_until, paid_until), ?1), COALESCE(standby_until, paid_until), ?2),
+         lease_until = MIN(MAX(COALESCE(lease_until, paid_until), ?1), ?2)
+     WHERE id = ?3 AND user = ?4 AND state = 'live' AND paid_until > ?5
+     RETURNING paid_until, paid_until = COALESCE(standby_until, paid_until) AS standby`,
+  ).bind(reportedAt + LEASE_MS, closesAt, id, user, reportedAt).first<{ paid_until: number; standby: number }>();
+  if (!renewed) {
+    await expireCall(env, id, Date.now(), user);
+    return callOver();
+  }
+  const paidSeconds = Math.max(0, Math.floor((renewed.paid_until - Date.now()) / 1000));
+  return Response.json({ paidSeconds, standby: Boolean(renewed.standby) }, { headers: noStore });
 }
 
 /** The page ended its call (End, a minute of quiet, the tab closing): hang it up now if it is this user's and live. */

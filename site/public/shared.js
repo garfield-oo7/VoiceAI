@@ -6,6 +6,7 @@ export const API = {
   session: "session",
   sessionConfig: "session/config",
   heartbeat: "session/heartbeat",
+  observeCall: "session/observe",
   endCall: "session/end",
   weather: "weather",
   frame: "frame.jpg",

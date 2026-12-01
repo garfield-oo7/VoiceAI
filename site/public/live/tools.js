@@ -10,7 +10,7 @@ import { currentCall } from "./transport.js";
 const LOOKUP_TIMEOUT_MS = 10_000;
 
 /** AbortSignal.any, which Safari before 17.4 and Chrome before 116 lack. */
-function anySignal(signals) {
+export function anySignal(signals) {
   if (AbortSignal.any) return AbortSignal.any(signals);
   const any = new AbortController();
   for (const signal of signals) {

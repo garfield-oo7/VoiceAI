@@ -8,12 +8,13 @@ import { build } from "esbuild";
 const { outputFiles } = await build({
   stdin: {
     contents: `export { startSession, heartbeat } from "./worker/live-routes";
+      export { serverRoute } from "./worker/routes";
       export { hangUp, scheduleSweep } from "./worker/calls";`,
     resolveDir: import.meta.dirname + "/..",
   },
   bundle: true, write: false, format: "esm", define: { "import.meta.env.DEV": "false" },
 });
-const { startSession, heartbeat, hangUp, scheduleSweep } = await import(
+const { startSession, heartbeat, hangUp, scheduleSweep, serverRoute } = await import(
   "data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64")
 );
 
@@ -28,6 +29,7 @@ function fixture(t, afterWrite = () => {}) {
     bind: (...values) => prepare(sql, values),
     first(column) {
       const row = db.prepare(sql).get(...args);
+      if (sql.startsWith("UPDATE")) afterWrite();
       return column ? row?.[column] ?? null : row ?? null;
     },
     all: () => ({ results: db.prepare(sql).all(...args) }),
@@ -42,11 +44,11 @@ function fixture(t, afterWrite = () => {}) {
 }
 
 const request = body => new Request("https://site.test", {
-  method: "POST", body: JSON.stringify({ callVersion: 1, ...body }),
+  method: "POST", body: JSON.stringify({ callVersion: 2, ...body }),
 });
 
 for (const delay of [0, 1]) {
-  test(`create and renew a full lease with ${delay} ms elapsed before the answer`, async t => {
+  test(`creation and capped renewal round down with ${delay} ms elapsed before the answer`, async t => {
     let now = Date.UTC(2026, 11, 1);
     t.mock.method(Date, "now", () => now);
     t.mock.method(globalThis, "fetch", () => new Response("v=0", {
@@ -62,8 +64,8 @@ for (const delay of [0, 1]) {
 
     now = start + 30_000;
     const renewed = await heartbeat(request({ call: "call1" }), env, "visitor");
-    assert.equal((await renewed.json()).paidSeconds, expected);
-    assert.equal(deadline(), start + 90_000);
+    assert.equal((await renewed.json()).paidSeconds, Math.floor((30_000 - delay) / 1000));
+    assert.equal(deadline(), start + 60_000);
   });
 }
 
@@ -94,4 +96,160 @@ test("a fast Worker leaves an in-flight hangup with its claimant", async t => {
     await Promise.all(pending);
   }
   assert.equal(db.prepare("SELECT state FROM calls WHERE id = 'call1'").get().state, "ended");
+});
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+function observedCall(t) {
+  const start = Date.UTC(2026, 11, 1);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start });
+  const { env, db } = fixture(t);
+  const sockets = [];
+  const hangups = [];
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    if (url.endsWith("/calls")) return new Response("v=0", { headers: { Location: "/v1/realtime/calls/call1" } });
+    if (url.endsWith("/calls/call1/hangup")) {
+      hangups.push(Date.now() - start);
+      return new Response(null);
+    }
+    assert.equal(url, "https://api.openai.com/v1/realtime?call_id=call1");
+    assert.equal(init.headers.Upgrade, "websocket");
+    assert.equal(init.headers.Authorization, "Bearer mock");
+    const socket = new EventTarget();
+    socket.accept = () => sockets.push(socket);
+    socket.close = () => socket.dispatchEvent(new Event("close"));
+    return { webSocket: socket };
+  });
+  const observe = (signal, user = "visitor", origin = "https://site.test") => serverRoute(
+    new Request("https://site.test/session/observe", {
+      method: "POST", signal, body: JSON.stringify({ call: "call1" }),
+      headers: { origin, "Content-Type": "application/json", "oai-authenticated-user-id": user },
+    }), env, {},
+  );
+  return {
+    sockets, hangups, observe,
+    start: () => startSession(request({ sdp: "v=0" }), env, "visitor"),
+    report: () => heartbeat(request({ call: "call1" }), env, "visitor"),
+    state: () => db.prepare("SELECT state FROM calls").get().state,
+    event: (type, fields = {}) => sockets.at(-1).dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type, ...fields }),
+    })),
+    async advance(ms) {
+      t.mock.timers.tick(ms);
+      await settle();
+    },
+  };
+}
+
+test("silent calls expire at 60 seconds with regular reports and a connected observer", async t => {
+  const call = observedCall(t);
+  await call.start();
+  for (let window = 0; window < 2; window++) {
+    const watching = call.observe();
+    await settle();
+    for (let n = 0; n < 3; n++) {
+      call.event("session.updated");
+      call.event("conversation.item.input_audio_transcription.delta", { delta: " " });
+      await call.advance(10_000);
+      await call.report();
+    }
+    assert.equal((await watching).status, window === 0 ? 204 : 410);
+  }
+  assert.equal(call.state(), "ended");
+  assert.deepEqual(call.hangups, [60_000]);
+});
+
+test("verified turns keep one call live across observer rotations, then a dropped observer fails closed", async t => {
+  const call = observedCall(t);
+  await call.start();
+  assert.equal((await call.observe(undefined, "")).status, 401);
+  assert.equal((await call.observe(undefined, "another visitor")).status, 409);
+  assert.equal((await call.observe(undefined, "visitor", "https://elsewhere.test")).status, 403);
+  assert.equal(call.sockets.length, 0);
+
+  const turns = ["input_audio_buffer.speech_started", "response.created", "response.output_audio.delta",
+    "response.function_call_arguments.done", "output_audio_buffer.stopped"];
+  for (let turn = 0; turn < 60; turn++) {
+    const watching = call.observe();
+    await settle();
+    assert.equal((await call.observe()).status, 409);
+    await call.advance(20_000);
+    call.event(turns[turn % turns.length], { delta: "AQI=" });
+    await call.advance(1_000);
+    assert.equal((await (await call.report()).json()).paidSeconds, 59);
+    await call.advance(9_000);
+    assert.equal((await watching).status, 204);
+  }
+  assert.equal(call.state(), "live");
+  assert.deepEqual(call.hangups, []);
+
+  const lost = call.observe();
+  await settle();
+  call.sockets.at(-1).close();
+  assert.equal((await lost).status, 503);
+  // Reattaching exposes no browser-supplied activity. Aborting a held HTTP request releases its slot.
+  const controller = new AbortController();
+  const reattached = call.observe(controller.signal);
+  await settle();
+  controller.abort();
+  assert.equal((await reattached).status, 503);
+  for (let i = 0; i < 4; i++) {
+    await call.advance(10_000);
+    assert.equal((await call.report()).status, 200);
+  }
+  await call.advance(10_000);
+  assert.equal((await call.report()).status, 409);
+  assert.equal(call.state(), "ended");
+  assert.deepEqual(call.hangups, [1_850_000]); // Last verified event at 1,790 s.
+});
+
+test("activity alone cannot extend the connection lease", async t => {
+  const call = observedCall(t);
+  await call.start();
+  for (let segment = 0; segment < 2; segment++) {
+    const watching = call.observe();
+    await settle();
+    await call.advance(29_000);
+    call.event("response.output_audio_transcript.delta", { delta: "hello" });
+    await call.advance(1_000);
+    assert.equal((await watching).status, segment === 0 ? 204 : 410);
+  }
+  assert.deepEqual(call.hangups, [60_000]);
+});
+
+test("speech following a report can use its remaining connection lease", async t => {
+  const call = observedCall(t);
+  await call.start();
+  await call.advance(40_000);
+  assert.equal((await (await call.report()).json()).paidSeconds, 20);
+  const watching = call.observe();
+  await settle();
+  await call.advance(19_000);
+  call.event("input_audio_buffer.speech_started");
+  await settle();
+  await call.advance(11_000);
+  assert.equal((await watching).status, 204);
+  // The heartbeat at 40 s and speech at 59 s overlapped through 100 s.
+  assert.equal(call.state(), "live");
+  assert.equal((await (await call.report()).json()).paidSeconds, 49);
+  assert.deepEqual(call.hangups, []);
+});
+
+test("a pre-observer call keeps its existing grant through migration", async t => {
+  const { env, db } = fixture(t);
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  db.prepare("INSERT INTO calls (id, user, day, paid_until, state) VALUES ('old', 'visitor', '', ?, 'live')")
+    .run(now + 8_000);
+  const result = await heartbeat(request({ call: "old" }), env, "visitor");
+  assert.equal((await result.json()).paidSeconds, 8);
+});
+
+test("a cached page without observer support gets the reload prompt before opening a call", async t => {
+  const { env } = fixture(t);
+  const upstream = t.mock.method(globalThis, "fetch", () => assert.fail("unexpected paid request"));
+  const response = await startSession(request({ sdp: "v=0", callVersion: 1 }), env, "visitor");
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).code, "reload_required");
+  assert.equal(upstream.mock.callCount(), 0);
 });

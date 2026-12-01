@@ -1,5 +1,5 @@
 // The Site's server routes and the checks every one of them passes first.
-import { chat, endSession, getWeather, heartbeat, lookupRoute, me, sessionConfig, startSession } from "./live-routes";
+import { chat, endSession, getWeather, heartbeat, lookupRoute, me, observeSession, sessionConfig, startSession } from "./live-routes";
 import { refusal, visitor, weekState } from "./open-week";
 
 type Route = {
@@ -15,6 +15,7 @@ const ROUTES: Record<string, Route> = {
   "/session": { method: "POST", signedIn: true, handle: startSession },
   "/session/config": { method: "POST", signedIn: true, handle: sessionConfig },
   "/session/heartbeat": { method: "POST", signedIn: true, handle: heartbeat },
+  "/session/observe": { method: "POST", signedIn: true, handle: observeSession },
   "/session/end": { method: "POST", signedIn: true, handle: endSession },
   "/weather": { method: "GET", signedIn: true, handle: getWeather },
   "/api/lookup": { method: "POST", signedIn: true, handle: lookupRoute },

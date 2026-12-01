@@ -6,11 +6,15 @@ Set the hosted Site’s `OPEN_UNTIL` to `2026-12-13T00:00:00+08:00` to keep Side
 
 ## Voice call expiry
 
-The page ends a call after 60 seconds of standby. The worker caps each 60-second lease at `OPEN_UNTIL`. Each request sweeps expired leases and retries pending hangups. If all traffic stops, the worker can first hang up an abandoned call when another request arrives.
+D1 records a heartbeat lease, a standby deadline, and the earlier of the two in `paid_until`. Both deadlines start at 60 seconds. A heartbeat renews the lease up to `OPEN_UNTIL`. The standby deadline moves to 60 seconds after the Worker receives speech, transcript, model response, playback, or function-call activity from OpenAI. A keystroke or held talk button is visible only to the page.
 
-This Sites build publishes a fetch handler and declares D1 and R2 bindings. Its hosting manifest has no documented Cron Trigger or Durable Object alarm binding. A request can continue for up to 30 seconds after its response through `waitUntil`. [Cloudflare execution limits](https://developers.cloudflare.com/workers/platform/limits/)
+The signed-in page holds a same-origin POST to `/session/observe`. After checking call ownership, the Worker attaches a sideband WebSocket to the existing OpenAI call. It keeps only the time of the latest qualifying event. The Calls REST API provides call controls and the Usage API provides aggregate usage. Neither exposes a per-call activity poll. [OpenAI sideband guide](https://developers.openai.com/api/docs/guides/voice-server-controls?api=realtime&voice-api=realtime) · [Calls API](https://developers.openai.com/api/reference/resources/realtime/subresources/calls) · [Usage API](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage)
 
-Realtime sets a 60-minute maximum session length. The call creation endpoint exposes no shorter session lifetime. Its `idle_timeout_ms` triggers a model response. [Realtime session lifecycle](https://developers.openai.com/api/docs/guides/realtime-conversations) · [Create call reference](https://developers.openai.com/api/reference/resources/realtime/subresources/calls/methods/create)
+Each observer request allows five seconds to attach, listens for 30 seconds, and coalesces activity writes to about one per second. The page starts the next request on completion and retries a dropped connection after one second. If the Worker disappears during a request, its D1 observer claim expires after 37 seconds. Reconnecting grants no extra standby time. Cached pages that lack the observer get a reload prompt.
+
+Cloudflare allows an HTTP Worker to run while the client stays connected. After disconnect, `waitUntil` gives it up to 30 seconds. Free Workers allow 10 ms of CPU and 50 subrequests per request. Paid Workers default to 30 seconds of CPU, configurable up to five minutes, and allow 10,000 subrequests by default. Network waits do not consume CPU. Rotating bounds the work of each observer request. [Cloudflare Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
+
+A connected observer checks the deadline itself. Each incoming request also sweeps expired calls and retries unconfirmed hangups. If both the observer and all traffic disappear, the deadline stays in D1 until the next request can hang up the call. This Site has no scheduled wake-up. OpenAI's Realtime session cap is 60 minutes. [Realtime session lifecycle](https://developers.openai.com/api/docs/guides/realtime-conversations)
 
 ## Prerequisites
 

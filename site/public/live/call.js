@@ -6,7 +6,7 @@ import { amendTurn, openConversation, recordTurn } from "../store.js";
 import { addFrameThumb, addTranscript, clearAnswerChips, removeLiveRow, renderHistory } from "../ui.js";
 import { finishSpeech, followSpeech, heardWords, inboundAudio, listenSpeech, renderSpeech, speechElapsed, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
 import { cue, measureLevel, remoteLevel, render, setStatus, startLevels, stopLevels } from "./stage.js";
-import { runTool } from "./tools.js";
+import { anySignal, runTool } from "./tools.js";
 import {
   audioUnlock, currentCall, EVENT, hasSettings, ITEM, openMic, openPeer, plain, plainError, playSpeaker, refreshSoundOutputs, refuseVoice,
   send, sendConversationItem, setCurrentCall, speaker, voiceRefused, warmSession,
@@ -17,7 +17,7 @@ const MIC_RESUME_DELAY_MS = 400;
 const METER_RETRY_SECONDS = 5;
 /** A Site call reports in this long before the time the worker would hang it up. */
 const METER_LEAD_SECONDS = 20;
-const SITE_CALL_VERSION = 1;
+const siteCallVersion = () => access.callObserver ? 2 : 1;
 /** Why a Site call ended itself after `access.idleEndSeconds` of standby (the worker sets 60). */
 const QUIET_ENDED = "Call ended after a minute of quiet. Tap to start again.";
 /** A mic that takes longer than this to arrive is waiting on the browser's permission prompt. */
@@ -825,6 +825,23 @@ function failCall(call, error) {
   stopCall(plainError(error), "error", { retry: !error?.final });
 }
 
+/** The Worker watches OpenAI on this request. Reattach to the same call after rotation or a disconnect. */
+async function observeSiteCall(id, signal) {
+  while (!signal.aborted) {
+    try {
+      const response = await api(API.observeCall, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ call: id }), signal: anySignal([signal, AbortSignal.timeout(45_000)]),
+      });
+      if (response.status === 204) continue;
+      if ([401, 403, 404, 410].includes(response.status)) return;
+    } catch {
+      // The next request can reclaim the observer after a transport failure.
+    }
+    if (!signal.aborted) await pause(signal, 1_000);
+  }
+}
+
 /**
  * Keep a call the Site opened going (`grant` is /session's answer: the call's id and how many seconds it runs without
  * a report). The page reports in a little before that time runs out, and each answer gives the time again. The call
@@ -833,6 +850,7 @@ function failCall(call, error) {
  */
 function meter(call, attempt, { call: id, paidSeconds }) {
   if (attempt.signal.aborted) return endSiteCall(id);
+  if (access.callObserver) void observeSiteCall(id, attempt.signal);
   let meterTimer, leaseTimer;
   attempt.signal.addEventListener("abort", () => {
     clearTimeout(meterTimer);
@@ -840,10 +858,12 @@ function meter(call, attempt, { call: id, paidSeconds }) {
     endSiteCall(id);
   }, { once: true });
   const current = () => currentCall === call && call.attempt === attempt;
-  const keptFor = (seconds) => {
+  const keptFor = (seconds, standby) => {
     clearTimeout(leaseTimer);
     leaseTimer = setTimeout(() => {
-      if (current()) stopCall("Sidekick couldn't keep the call going. Tap Retry.", "error", { retry: true });
+      if (!current()) return;
+      if (standby) return stopCall(QUIET_ENDED);
+      stopCall("Sidekick couldn't keep the call going. Tap Retry.", "error", { retry: true });
     }, seconds * 1000);
   };
   const nextReport = (seconds) => {
@@ -855,13 +875,13 @@ function meter(call, attempt, { call: id, paidSeconds }) {
       const response = await api(API.heartbeat, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ call: id, callVersion: SITE_CALL_VERSION }),
+        body: JSON.stringify({ call: id, callVersion: siteCallVersion() }),
         signal: attempt.signal,
       });
       const body = await response.json().catch(() => ({}));
       if (!current()) return;
       if (response.ok && Number.isFinite(body.paidSeconds) && body.paidSeconds >= 0) {
-        keptFor(body.paidSeconds);
+        keptFor(body.paidSeconds, body.standby);
         return nextReport(body.paidSeconds);
       }
       if (body.final || response.status === 503) {
@@ -985,7 +1005,7 @@ async function connect(call, { fresh = false } = {}) {
   // transport.js: a peer that comes back is used, and a later drop is still reported.
   let lostEarly = false;
   const opened = openPeer(call, {
-    options: access.voiceRelay && access.idleEndSeconds ? { ...call.options, callVersion: SITE_CALL_VERSION } : call.options,
+    options: access.voiceRelay && access.idleEndSeconds ? { ...call.options, callVersion: siteCallVersion() } : call.options,
     signal: attempt.signal,
     fresh,
     onMessage: (data) => receive(call, data),

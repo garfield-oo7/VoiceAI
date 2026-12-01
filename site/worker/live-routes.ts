@@ -1,3 +1,4 @@
+import { observeCall } from "./call-observer";
 import { z } from "zod";
 import {
   CHAT_INSTRUCTIONS, CHAT_ROUNDS, INSTRUCTIONS, LOOKUP_CONTEXT_LENGTH, LOOKUP_QUERY_LENGTH, LOOKUP_TOOL, MEMORY_TOOL,
@@ -98,7 +99,7 @@ export async function me(request: Request, env: Cloudflare.Env) {
   const body = state !== "open"
     ? { kind: user ? "visitor" : null, closed: NOTICE[state], ...id }
     : user
-      ? { kind: "visitor", signOut: SIGN_OUT, hide: HIDDEN, voiceRelay: true, idleEndSeconds: CALLS.idleEndSeconds, ...id }
+      ? { kind: "visitor", signOut: SIGN_OUT, hide: HIDDEN, voiceRelay: true, callObserver: true, idleEndSeconds: CALLS.idleEndSeconds, ...id }
       : { kind: null, signIn: SIGN_IN };
   return Response.json(body, { headers: noStore });
 }
@@ -129,8 +130,8 @@ async function createCall(env: Cloudflare.Env, model: string, options: ReturnTyp
   return { ok: true, id: decodeURIComponent(id), sdp };
 }
 
-// Version 1 clients end calls after the standby interval advertised by /api/auth/me.
-const standbyClient = z.object({ callVersion: z.literal(1) });
+// Version 2 pages can keep the observer attached. Older tabs get the existing reload prompt.
+const standbyClient = z.object({ callVersion: z.literal(2) });
 function reloadRequired() {
   return Response.json(
     { error: "Please reload Sidekick to start a voice call.", code: "reload_required", final: true },
@@ -187,6 +188,13 @@ export async function heartbeat(request: Request, env: Cloudflare.Env, user: str
     return reloadRequired();
   }
   return reportIn(env, user, id);
+}
+
+/** Keep an authenticated observation request open for this call. */
+export async function observeSession(request: Request, env: Cloudflare.Env, user: string) {
+  const read = await readJson(request, LOOKUP_BODY_LIMIT);
+  if (read instanceof Response) return read;
+  return observeCall(env, user, (read.value as { call?: unknown } | null)?.call, request.signal);
 }
 
 /** The page ended its call `{ call }`: see hangUp. */

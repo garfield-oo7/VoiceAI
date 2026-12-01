@@ -26,7 +26,7 @@ export const siteState = sqliteTable("site_state", {
 
 /**
  * Open-week voice calls: one row per Realtime call the worker opened. A call may run until `paid_until` (ms since
- * the epoch), which moves to a minute ahead each time its page reports in; past it, or once the week closes, the
+ * the epoch), capped by both the heartbeat lease and the last verified activity; past it, or once the week closes, the
  * worker hangs it up (site/worker/calls.ts).
  */
 export const calls = sqliteTable("calls", {
@@ -34,6 +34,9 @@ export const calls = sqliteTable("calls", {
   user: text("user").notNull(),
   day: text("day").notNull(),
   paidUntil: integer("paid_until").notNull(),
+  leaseUntil: integer("lease_until"),
+  standbyUntil: integer("standby_until"),
+  observerUntil: integer("observer_until").notNull().default(0),
   hangupClaimUntil: integer("hangup_claim_until").notNull().default(0),
   state: text("state", { enum: ["live", "ending", "ended"] }).notNull(),
 }, (table) => [index("calls_state_paid_until").on(table.state, table.paidUntil)]);
