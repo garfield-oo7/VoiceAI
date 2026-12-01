@@ -128,6 +128,15 @@ async function createCall(env: Cloudflare.Env, model: string, options: ReturnTyp
   return { ok: true, id: decodeURIComponent(id), sdp };
 }
 
+// Version 1 clients end calls after the standby interval advertised by /api/auth/me.
+const standbyClient = z.object({ callVersion: z.literal(1) });
+function reloadRequired() {
+  return Response.json(
+    { error: "Please reload Sidekick to start a voice call.", code: "reload_required", final: true },
+    { status: 409, headers: noStore },
+  );
+}
+
 /**
  * Start a voice call: the page posts its options and SDP offer; the worker opens the call on the owner's key and
  * answers with the SDP answer, the call's id, and how many seconds it runs without a report. Nothing here can open a second call.
@@ -140,6 +149,7 @@ export async function startSession(request: Request, env: Cloudflare.Env, user: 
   if (typeof offer !== "string" || !offer.startsWith("v=") || offer.length > SDP_LENGTH) {
     return Response.json({ error: "A WebRTC offer is required." }, { status: 400, headers: noStore });
   }
+  if (!standbyClient.safeParse(read.value).success) return reloadRequired();
   const options = realtimeOptions(read.value, env.OPENAI_REALTIME_MODEL);
   try {
     const admitted = await admitCall(env, user, async () => {
@@ -166,7 +176,12 @@ export async function startSession(request: Request, env: Cloudflare.Env, user: 
 export async function heartbeat(request: Request, env: Cloudflare.Env, user: string) {
   const read = await readJson(request, LOOKUP_BODY_LIMIT);
   if (read instanceof Response) return read;
-  return reportIn(env, user, (read.value as { call?: unknown } | null)?.call);
+  const id = (read.value as { call?: unknown } | null)?.call;
+  if (!standbyClient.safeParse(read.value).success) {
+    await hangUp(env, user, id);
+    return reloadRequired();
+  }
+  return reportIn(env, user, id);
 }
 
 /** The page ended its call `{ call }`: see hangUp. */

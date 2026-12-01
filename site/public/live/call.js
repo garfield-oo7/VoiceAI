@@ -17,6 +17,7 @@ const MIC_RESUME_DELAY_MS = 400;
 const METER_RETRY_SECONDS = 5;
 /** A Site call reports in this long before the time the worker would hang it up. */
 const METER_LEAD_SECONDS = 20;
+const SITE_CALL_VERSION = 1;
 /** Why a Site call ended itself after `access.idleEndSeconds` of standby (the worker sets 60). */
 const QUIET_ENDED = "Call ended after a minute of quiet. Tap to start again.";
 /** A mic that takes longer than this to arrive is waiting on the browser's permission prompt. */
@@ -782,7 +783,7 @@ function meter(call, attempt, { call: id, paidSeconds }) {
       const response = await api(API.heartbeat, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ call: id }),
+        body: JSON.stringify({ call: id, callVersion: SITE_CALL_VERSION }),
         signal: attempt.signal,
       });
       const body = await response.json().catch(() => ({}));
@@ -907,7 +908,7 @@ async function connect(call, { fresh = false } = {}) {
   // transport.js: a peer that comes back is used, and a later drop is still reported.
   let lostEarly = false;
   const opened = openPeer(call, {
-    options: call.options,
+    options: access.voiceRelay && access.idleEndSeconds ? { ...call.options, callVersion: SITE_CALL_VERSION } : call.options,
     signal: attempt.signal,
     fresh,
     onMessage: (data) => receive(call, data),

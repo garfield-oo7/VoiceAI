@@ -102,10 +102,7 @@ export async function admitCall(
   return { ok: true, call, sdp: created.sdp };
 }
 
-/**
- * How long the call runs on without another report. The field keeps its old name, paidSeconds, so a tab opened before
- * the limits went keeps its call.
- */
+/** Remaining lease time in the units expected by the page. */
 function untilAnswer(call: Call, now: number) {
   return Response.json({ paidSeconds: Math.max(0, Math.floor((call.paidUntil - now) / 1000)) }, { headers: noStore });
 }
