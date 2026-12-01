@@ -278,7 +278,7 @@ function revive(call, turn, phase) {
 /** The only sender of response.create. */
 function maybeRespond(call) {
   if (call.link !== "live") return;
-  if (!unfinished(call.turn) && call.queue.length && !call.output) call.turn = call.queue.shift();
+  if (!unfinished(call.turn) && call.queue.length && !call.output?.playing) call.turn = call.queue.shift();
   const turn = call.turn;
   if (!unfinished(turn) || !turn.owes || call.response || call.heard) return;
   if ([...turn.tools.values()].some(({ state }) => state === "running")) return;
@@ -295,7 +295,7 @@ function maybeRespond(call) {
 
 /** Nothing is being said, heard or answered: a reconnect here loses nothing. */
 function quiet(call, { pendingSpeech = false } = {}) {
-  return !unfinished(call.turn) && !call.queue.length && !call.response && !call.output &&
+  return !unfinished(call.turn) && !call.queue.length && !call.response && !call.output?.playing &&
     (pendingSpeech || !call.heard) && !call.mic.held;
 }
 
@@ -337,7 +337,9 @@ function watchStandby(call, { stirred = false } = {}) {
   const now = performance.now();
   call.standbyDeadline ??= now + seconds * 1000;
   call.standbyTimer = setTimeout(() => {
-    if (currentCall === call && quiet(call)) stopCall(QUIET_ENDED);
+    call.standbyTimer = null;
+    // An unconfirmed buffer stop needs one last energy sample at the deadline.
+    if (currentCall === call && quiet(call) && !call.output) stopCall(QUIET_ENDED);
   }, Math.max(0, call.standbyDeadline - now));
 }
 
@@ -354,7 +356,7 @@ function adopt(call, options) {
     call.pace.msPerWeight *= speed / call.options.speed;
     call.pace.msPerToken = SPEECH_MS_PER_TOKEN / call.options.speed;
   }
-  const guard = Boolean(call.output) && !call.options.allowInterrupt && !call.mic.ptt;
+  const guard = Boolean(call.output?.playing) && !call.options.allowInterrupt && !call.mic.ptt;
   if (guard !== call.mic.echoGuard) {
     clearTimeout(call.micResumeTimer);
     call.mic.echoGuard = guard;
@@ -494,6 +496,21 @@ function finishResponse(call, response) {
   if (turn) flushTools(call, turn);
 }
 
+function guardPlayback(call, playing) {
+  if (playing && !call.options.allowInterrupt && !call.mic.ptt) {
+    clearTimeout(call.micResumeTimer);
+    call.mic.echoGuard = true;
+    applyMic(call);
+  } else if (!playing && call.mic.echoGuard) {
+    clearTimeout(call.micResumeTimer);
+    call.micResumeTimer = setTimeout(() => {
+      call.mic.echoGuard = false;
+      applyMic(call);
+      step(call);
+    }, MIC_RESUME_DELAY_MS);
+  }
+}
+
 /** OpenAI may finish generating well before the last samples play. Recover a missing playback stop only after silence. */
 async function watchPlaybackEnd(call) {
   const { output } = call;
@@ -519,10 +536,14 @@ async function watchPlaybackEnd(call) {
     previousEnergy = energy;
     sampledAt = now;
     if (playing) lastAudio = now;
-    if (now - lastAudio >= 5000) {
-      handleEvent(call, { type: EVENT.playbackStopped, response_id: output.responseId });
+    // Silence allows standby. Only a buffer event retires this output, so later audio can wake it.
+    const audible = now - lastAudio < 5000;
+    if (output.playing !== audible) {
+      output.playing = audible;
+      guardPlayback(call, audible);
       step(call);
-      return;
+    } else if (!audible && call.standbyDeadline != null && now >= call.standbyDeadline && quiet(call)) {
+      stopCall(QUIET_ENDED);
     }
   }
 }
@@ -652,12 +673,8 @@ function handleEvent(call, event) {
         break;
       }
       speaker.muted = false;
-      call.output = { responseId: event.response_id, startedAt: performance.now() };
-      if (!call.options.allowInterrupt && !call.mic.ptt) {
-        clearTimeout(call.micResumeTimer);
-        call.mic.echoGuard = true;
-        applyMic(call);
-      }
+      call.output = { responseId: event.response_id, playing: true };
+      guardPlayback(call, true);
       const speech = speechFor(call, event.response_id);
       speech.startedAt = performance.now();
       followSpeech(call, speech);
@@ -673,14 +690,7 @@ function handleEvent(call, event) {
       if (call.output && call.output.responseId !== event.response_id && call.cancelled.has(event.response_id)) break;
       call.output = null;
       speaker.muted = false;
-      if (call.mic.echoGuard) {
-        clearTimeout(call.micResumeTimer);
-        call.micResumeTimer = setTimeout(() => {
-          call.mic.echoGuard = false;
-          applyMic(call);
-          step(call);
-        }, MIC_RESUME_DELAY_MS);
-      }
+      guardPlayback(call, false);
       if (call.speech?.response === event.response_id) {
         if (event.type === EVENT.playbackStopped) finishSpeech(call, true);
         else if (call.speech.startedAt !== null) {

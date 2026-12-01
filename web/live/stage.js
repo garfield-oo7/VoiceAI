@@ -34,7 +34,7 @@ export function voiceState(call) {
   if (call.link !== "live") return call.link;
   const { turn, mic } = call;
   if (call.heard || (turn?.origin === "ptt" && mic.held)) return "hearing";
-  if (call.output) return "speaking";
+  if (call.output?.playing) return "speaking";
   if (turn?.phase === "searching") return "searching";
   if (turn?.phase === "settling" || turn?.phase === "thinking") return "thinking";
   if (mic.userMuted) return "muted";
