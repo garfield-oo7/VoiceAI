@@ -60,6 +60,7 @@ export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachCo
   doc.body.className = "pinned";
   doc.body.innerHTML = `<main>
     <header><div><strong>Sidekick</strong><span role="status"></span></div></header>
+    <div class="captions" aria-label="Conversation" hidden></div>
     <div class="controls"><button type="button" class="mute">Mute</button><button type="button" class="end">End call</button></div>
     <div class="sharing" hidden><span role="status"></span><button type="button">Stop sharing</button></div>
     <form><textarea rows="1" aria-label="Message" placeholder="Ask Sidekick"></textarea><button type="submit">Send</button></form>
@@ -87,6 +88,20 @@ export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachCo
   const observer = new MutationObserver(syncPage);
   observer.observe(document.documentElement, { attributeFilter: ["data-theme"] });
   observer.observe(chip, { subtree: true, attributeFilter: ["hidden"], childList: true });
+  const transcript = document.querySelector("#transcript");
+  const captions = root.querySelector(".captions");
+  function syncCaptions() {
+    const rows = transcript.querySelectorAll(":scope > li:nth-last-child(-n + 2)");
+    captions.textContent = Array.from(rows, row =>
+      row.querySelector(".speaker-label").textContent + ": " + row.querySelector("p").textContent
+    ).join("\n");
+    captions.hidden = !rows.length;
+    captions.scrollTop = captions.scrollHeight;
+  }
+  const captionObserver = new MutationObserver(syncCaptions);
+  captionObserver.observe(transcript, { subtree: true, childList: true, characterData: true });
+  signal.addEventListener("abort", () => captionObserver.disconnect(), { once: true });
+  syncCaptions();
   signal.addEventListener("abort", () => observer.disconnect(), { once: true });
   syncPage();
   orb.focus();

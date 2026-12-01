@@ -39,15 +39,18 @@ test("only changed screens create an image, and superseding or stopping deletes 
   const first = events[0].item;
   assert.deepEqual(first.content, [{ type: "input_image", image_url: jpeg, detail: "high" }]);
   assert.ok(slot.show(jpeg));
-  assert.equal(events.length, 1);
+  assert.equal(events[1].item.role, "system");
+  const [note] = events[1].item.content;
+  assert.equal(note.type, "input_text");
+  assert.match(note.text, /screen is unchanged/i);
   assert.ok(slot.show("next"));
-  const next = events[1].item;
+  const next = events[2].item;
   assert.notEqual(next.id, first.id);
-  assert.deepEqual(events[2], { type: "conversation.item.delete", item_id: first.id });
+  assert.deepEqual(events[3], { type: "conversation.item.delete", item_id: first.id });
   slot.forget(first.id);
   slot.clear();
   slot.clear();
-  assert.deepEqual(events.slice(3), [{ type: "conversation.item.delete", item_id: next.id }]);
+  assert.deepEqual(events.slice(4), [{ type: "conversation.item.delete", item_id: next.id }]);
 });
 
 test("an unsent replacement preserves the last item and a rejected create can be retried", () => {
@@ -57,13 +60,14 @@ test("an unsent replacement preserves the last item and a rejected create can be
   slot.show(jpeg);
   open = false;
   assert.equal(slot.show("next"), false);
+  assert.equal(slot.show(jpeg), false);
   open = true;
   slot.show(jpeg);
-  assert.equal(events.length, 1);
+  assert.equal(events.length, 2);
   slot.forget(events[0].event_id);
   slot.show(jpeg);
-  assert.equal(events.length, 2);
-  assert.notEqual(events[0].item.id, events[1].item.id);
+  assert.equal(events.length, 3);
+  assert.notEqual(events[0].item.id, events[2].item.id);
 });
 
 test("Library accepts screen JPEGs, rejects other formats and unknown sources", () => {

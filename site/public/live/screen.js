@@ -29,7 +29,15 @@ export class ScreenItem {
 
   show(image, signal) {
     if (signal?.aborted) return false;
-    if (this.current?.image === image && this.current.signal === signal) return true;
+    if (this.current?.image === image && this.current.signal === signal) {
+      return this.send({
+        type: "conversation.item.create",
+        item: { type: "message", role: "system", content: [{
+          type: "input_text",
+          text: "For this user turn, the screen is unchanged. Use the most recent screen image as the current view for this turn.",
+        }] },
+      });
+    }
     const id = "screen_" + crypto.randomUUID().replaceAll("-", "").slice(0, 24);
     const sent = this.send({
       type: "conversation.item.create",

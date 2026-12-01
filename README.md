@@ -38,7 +38,7 @@ Open **Marin · Best** in the composer. The choice applies the next time you sta
 
 ## Look
 
-The camera stays off until you want it. Turn it on from **Turn on camera**, the **Look** shutter, or a suggestion. The preview fills the screen, shows up to two live captions, and holds each one for at least six seconds. Tap **See full chat** for the whole transcript. The preview flashes when a frame goes out.
+The camera stays off until you want it. Turn it on from **Turn on camera**, the **Look** shutter, or a suggestion. During a call, live captions appear under the orb. After you end the call, read the full conversation in chat or open it later from History. The preview flashes when a frame goes out.
 
 Sidekick sends a picture only with a real question, **Look**, a suggestion, or a typed message. It does not stream video into the model.
 

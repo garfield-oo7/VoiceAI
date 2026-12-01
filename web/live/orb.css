@@ -53,6 +53,7 @@
 .pinned header strong { display: block; }
 .pinned .voice-orb { width: 3.4rem; padding: 0; touch-action: none; cursor: pointer; }
 .pinned [data-voice-state="muted"] .voice-orb { filter: grayscale(.9); }
+.pinned .captions { max-height: 4lh; overflow-y: auto; white-space: pre-line; overflow-wrap: anywhere; }
 .pinned .sharing { justify-content: space-between; padding-block: .3rem; border-top: 1px solid var(--line); }
 .pinned .sharing span { font-size: .86rem; }
 .pinned [hidden] { display: none; }
