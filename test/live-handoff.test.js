@@ -18,6 +18,8 @@ class Element extends EventTarget {
   get ownerDocument() { return document; }
   getContext() { return {}; }
   closest() { return this; }
+  setPointerCapture() {}
+  contains(element) { return element === this; }
   before() {}
   after() {}
   querySelector(s) { return element(s); }
@@ -74,6 +76,7 @@ class Peer extends EventTarget {
     this.connectionState = "connected";
     this.channel.readyState = "open";
     this.channel.onopen();
+    if (sdp === "site answer") this.event({ type: "session.updated", session: {} });
     if (sdp !== "live answer") return;
     this.event({ type: "session.started", session: { id: "live_test", model: "gpt-live-1.1" } });
   }
@@ -116,11 +119,12 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   let toggle;
   element("#allow-interrupt").before = label => { toggle = label.children[0]; };
   let principal = "owner";
+  let delayGrant;
   const offers = [];
   const forecasts = [];
   const lookups = [];
   globalThis.fetch = async (url, init) => {
-    if (String(url).endsWith("api/auth/me")) return Response.json({ kind: principal, liveBeta: principal === "owner", voiceRelay: principal === "visitor" });
+    if (String(url).endsWith("api/auth/me")) return Response.json({ kind: principal, liveBeta: principal === "owner", voiceRelay: principal === "visitor", idleEndSeconds: principal === "visitor" ? 60 : 0 });
     if (String(url).endsWith("session")) {
       const body = JSON.parse(init.body);
       offers.push(body);
@@ -129,8 +133,13 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
         assert.equal(body.sdp, "gathered SDP");
         return Response.json({ kind: "live", call: "live_test", sdp: "live answer" });
       }
+      if (principal === "visitor") {
+        await delayGrant?.promise;
+        return Response.json({ sdp: "site answer", call: "site_test", paidSeconds: 180 });
+      }
       return Response.json({ value: "mock" });
     }
+    if (String(url).includes("end-call") || String(url).includes("call/end")) return Response.json({});
     if (String(url) === "api/lookup") {
       lookups.push(JSON.parse(init.body));
       return Response.json({ answer: "Open today", sources: [{ title: "Opening hours", url: "https://example.org/hours" }] });
@@ -234,6 +243,69 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   // Same synced frontend, same browser storage, authenticated as a Site visitor.
   principal = "visitor";
   await auth.gate();
+  await t.test("Site holds the pointer and keyboard with Tap saved, and gates rapid mode changes", async () => {
+    settings.connectSettings({ changed: call.applySettings });
+    window.document = document;
+    document.closest = () => null;
+    const stage = await import("../web/live/stage.js");
+    stage.connectStage(call);
+    const [handsFree, ptt] = element("#talk-options").children;
+    const select = button => button.dispatchEvent(new Event("click"));
+    select(ptt);
+    await call.startCall();
+    const site = transport.currentCall;
+    const mic = site.peer.mic;
+    const orb = element("#voice-orb");
+    document.elementFromPoint = () => orb;
+    const pointer = type => orb.dispatchEvent(Object.assign(new Event(type), { button: 0, isPrimary: true, pointerId: 1 }));
+    const key = type => document.dispatchEvent(Object.assign(new Event(type), { code: "KeyK" }));
+    assert.equal(mic.enabled, false);
+    pointer("pointerdown");
+    assert.equal(mic.enabled, true);
+    pointer("pointerup");
+    select(orb);
+    assert.equal(mic.enabled, false);
+    key("keydown");
+    assert.equal(mic.enabled, true);
+    key("keyup");
+    assert.equal(mic.enabled, false);
+    pointer("pointerdown");
+    const first = site.peer;
+    delayGrant = Promise.withResolvers();
+    select(handsFree);
+    assert.equal(mic.enabled, false);
+    assert.match(element("#mic-status").textContent, /switch/i);
+    assert.equal(first.channel.sent.at(-1).type, "input_audio_buffer.clear");
+    await until(() => offers.at(-1).pushToTalk === false);
+    select(ptt);
+    assert.equal(call.beginTalking(), false);
+    delayGrant.resolve();
+    await until(() => site.link === "live" && site.peer !== first && site.mic.ptt);
+    pointer("pointerup");
+    assert.equal(mic.enabled, false);
+    assert.match(element("#mic-status").textContent, /hold/i);
+    delayGrant = null;
+    call.stopCall();
+  });
+  await t.test("a switch at 59 seconds preserves the Site quiet deadline and explains hangup", async t => {
+    let now = 0;
+    t.mock.method(performance, "now", () => now);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await call.startCall();
+    const site = transport.currentCall;
+    assert.equal(site.link, "live");
+    now = 59_000;
+    t.mock.timers.tick(now);
+    assert.equal(transport.currentCall, site);
+    delayGrant = Promise.withResolvers();
+    element("#talk-options").children[0].dispatchEvent(new Event("click"));
+    now += 1000;
+    t.mock.timers.tick(1000);
+    assert.equal(transport.currentCall, null);
+    assert.match(element("#status").textContent, /ended after a minute of quiet/i);
+    delayGrant.resolve();
+    delayGrant = null;
+  });
   const siteAuth = await import("../site/public/auth.js");
   const siteSettings = await import("../site/public/settings.js");
   await siteAuth.gate();

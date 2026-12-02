@@ -79,3 +79,28 @@ test("request refusal leaves Pin available to retry", async () => {
   await pip.open();
   assert.equal(pip.view, win);
 });
+
+test("automatic pin validates the share before request and mount and leaves focus alone", async () => {
+  const grants = [];
+  const pip = createOrbPip({ requestWindow: () => new Promise(resolve => grants.push(resolve)) }, win => win);
+  let shared = false;
+  const auto = () => pip.open({ currentShare: () => shared });
+  await Promise.race([auto(), Promise.resolve()]);
+  assert.equal(grants.length, 0);
+  shared = true;
+  const opening = auto();
+  shared = false;
+  const stale = pipWindow();
+  grants[0](stale);
+  await opening;
+  assert.ok(stale.closed);
+  assert.equal(pip.view, undefined);
+  shared = true;
+  const fresh = pipWindow();
+  const next = auto();
+  grants[1](fresh);
+  await next;
+  await auto();
+  assert.equal(fresh.focused, undefined);
+  assert.equal(pip.view, fresh);
+});
