@@ -1,3 +1,4 @@
+import { canShareScreen } from "./camera.js";
 import { api } from "./auth.js";
 import { uploadLibraryImage } from "./library.js";
 import { API, BRAND } from "./shared.js";
@@ -15,7 +16,6 @@ const chat = document.querySelector("#chat");
 const settingsPanel = document.querySelector("#settings");
 const settingsMenu = document.querySelector("#settings-menu");
 const library = document.querySelector("#library");
-const message = document.querySelector("#message");
 const cameraScreen = document.querySelector("#camera-screen");
 const pastChat = document.querySelector("#past-chat");
 const pastChatMenu = document.querySelector("#past-chat-menu");
@@ -42,7 +42,6 @@ const historyList = document.querySelector("#history");
 const historyEmpty = document.querySelector("#history-empty");
 const scrapbook = document.querySelector("#memories");
 const scrapbookEmpty = document.querySelector("#scrapbook-empty");
-const desktop = matchMedia("(min-width: 900px)");
 
 const bookVisibility = new IntersectionObserver((entries) => {
   for (const { target, isIntersecting } of entries) target.dataset.visible = String(isIntersecting);
@@ -54,9 +53,60 @@ export function connectUi({ answer, resetConversation }) {
   Object.assign(hooks, { answer, resetConversation });
 }
 
+const transcriptToggle = document.querySelector("#transcript-toggle");
+transcriptToggle.addEventListener("click", () => {
+  const expanded = !stage.hasAttribute("data-transcript");
+  stage.toggleAttribute("data-transcript", expanded);
+  transcriptToggle.setAttribute("aria-expanded", String(expanded));
+  transcriptToggle.textContent = expanded ? "Latest caption" : "Transcript";
+  followLatest = true;
+  latest.hidden = true;
+  scrollToLatest();
+});
+
+const latest = document.querySelector("#latest");
+let followLatest = true;
+let lastScrollTop = 0;
+function scrollToLatest() {
+  transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
+  lastScrollTop = transcriptPanel.scrollTop;
+}
+latest.addEventListener("click", () => {
+  followLatest = true;
+  latest.hidden = true;
+  scrollToLatest();
+  transcriptPanel.focus({ preventScroll: true });
+});
+transcriptPanel.addEventListener("scroll", () => {
+  if (transcriptPanel.clientHeight) {
+    const top = transcriptPanel.scrollTop;
+    const nearEnd = transcriptPanel.scrollHeight - top - transcriptPanel.clientHeight < 32;
+    if (nearEnd) followLatest = true;
+    else if (top < lastScrollTop) followLatest = false;
+    lastScrollTop = top;
+    latest.hidden = followLatest;
+  }
+});
+if (typeof ResizeObserver === "function") {
+  const resize = new ResizeObserver(() => {
+    if (followLatest && transcriptPanel.clientHeight) scrollToLatest();
+  });
+  resize.observe(transcript);
+  resize.observe(transcriptPanel);
+}
+
 export function renderTranscriptState() {
   transcriptPanel.hidden = !transcript.childElementCount;
   welcome.hidden = !transcriptPanel.hidden;
+  renderLastImage();
+  transcriptToggle.hidden = transcriptPanel.hidden;
+  if (transcriptPanel.hidden) {
+    stage.removeAttribute("data-transcript");
+    transcriptToggle.setAttribute("aria-expanded", "false");
+    transcriptToggle.textContent = "Transcript";
+    followLatest = true;
+  }
+  latest.hidden = followLatest;
 }
 
 function transcriptRow(role) {
@@ -80,9 +130,10 @@ function recordedRow(turn) {
 
 /** Show a conversation's recorded turns in the chat, as after a reload or Continue. */
 export function showConversation(session) {
+  followLatest = true;
   transcript.replaceChildren(...(session?.turns ?? []).map(recordedRow));
   renderTranscriptState();
-  transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
+  scrollToLatest();
 }
 
 function sourceList(sources) {
@@ -115,8 +166,6 @@ function sourceList(sources) {
 export function addTranscript(role, text, { lines, id, append = false, partial = false, ...details } = {}) {
   let line = lines?.get(id);
   if (typeof text !== "string" || (!text.trim() && !(line && append))) return;
-  const followTranscript = role === "user" && !lines ||
-    transcriptPanel.scrollHeight - transcriptPanel.scrollTop - transcriptPanel.clientHeight < 48;
   if (!line) {
     const entry = transcriptRow(role);
     line = entry.line;
@@ -129,20 +178,56 @@ export function addTranscript(role, text, { lines, id, append = false, partial =
   if (!append && !partial) announcer.textContent = `${role === "user" ? "You" : BRAND}: ${text}`;
   line.after(...turnDetails(details, { live: true }));
   renderTranscriptState();
-  if (followTranscript) transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
+  if (followLatest) scrollToLatest();
   return line.parentElement;
 }
 
+const lastImage = document.querySelector("#last-image");
+function lastSentImage() {
+  if (currentCall?.questionVisual?.image) return currentCall.questionVisual.image;
+  const images = transcript.querySelectorAll(".inspect-frame img");
+  return images[images.length - 1]?.src;
+}
+export function renderLastImage() {
+  lastImage.hidden = !lastSentImage();
+  const label = currentCall?.questionVisual?.kind === "reused" ? "Last image · unchanged" : "Last sent image";
+  if (lastImage.textContent !== label) lastImage.textContent = label;
+}
+function inspectImage(image) {
+  const dialog = document.querySelector("#frame-viewer");
+  dialog.querySelector("img").src = image;
+  dialog.showModal();
+}
+lastImage.addEventListener("click", () => {
+  const image = lastSentImage();
+  if (image) inspectImage(image);
+});
+
 /** Show the image used for this turn. Share to Library publishes these same JPEG bytes. */
-export function addFrameThumb(row, image, source) {
+export function addFrameThumb(row, image, source, kind = "sent") {
   if (!row || row.querySelector(".turn-frame")) return;
   const frame = document.createElement("div");
   frame.className = "turn-frame";
+  const caption = document.createElement("small");
+  caption.textContent = kind === "unavailable" ? "No picture for this question" : kind === "reused" ? "Screen unchanged · same image" :
+    kind === "screenshot" ? "Screenshot sent with this question" : source === "screen" ? "Screen image sent with this question" : "Camera image sent with this question";
+  if (!image) {
+    frame.append(caption);
+    row.append(frame);
+    return;
+  }
   const thumb = document.createElement("img");
   thumb.src = image;
   thumb.alt = "What Sidekick saw";
-  frame.append(thumb, shareButton(() => ({ image, source, kind: "look", prompt: row.querySelector("p")?.textContent.slice(0, 500) })));
+  const inspect = document.createElement("button");
+  inspect.type = "button";
+  inspect.className = "inspect-frame";
+  inspect.setAttribute("aria-label", "Enlarge image for this question");
+  inspect.append(thumb);
+  inspect.addEventListener("click", () => inspectImage(image));
+  frame.append(inspect, caption, shareButton(() => ({ image, source, kind: "look", prompt: row.querySelector("p")?.textContent.slice(0, 500) })));
   row.append(frame);
+  renderLastImage();
 }
 
 /** A Share to Library button; `entry()` gives the Library upload when it is pressed. */
@@ -172,13 +257,27 @@ export function removeLiveRow(lines, id) {
   renderTranscriptState();
 }
 
+const smallConsole = matchMedia("(max-width: 640px), (max-height: 530px)");
+const moreTools = document.querySelector("#more-tools");
+const sourceTools = document.querySelector("#source-tools");
+function fitSourceTools() {
+  const compact = Boolean(currentCall && smallConsole.matches && "showPopover" in sourceTools);
+  if (compact === sourceTools.hasAttribute("popover")) return;
+  sourceTools.toggleAttribute("popover", compact);
+  moreTools.hidden = !compact;
+}
+smallConsole.addEventListener("change", fitSourceTools);
+sourceTools.addEventListener("click", event => {
+  if (sourceTools.hasAttribute("popover") && event.target.closest("button, input")) sourceTools.hidePopover();
+});
+
 export function renderCallView() {
   const live = Boolean(currentCall);
   if (stage.hasAttribute("data-in-call") !== live) {
     stage.toggleAttribute("data-in-call", live);
-    requestAnimationFrame(() => { transcriptPanel.scrollTop = transcriptPanel.scrollHeight; });
+    fitSourceTools();
   }
-  callSharing.hidden = !live;
+  callSharing.hidden = !live && canShareScreen;
   const screenshotMessage = currentCall?.screenshotMessage || "";
   if (screenshotStatus.textContent !== screenshotMessage) screenshotStatus.textContent = screenshotMessage;
 }
@@ -399,7 +498,9 @@ export function syncHistoryView() {
   pastChat.hidden = !session;
   cameraScreen.inert = Boolean(session);
   if (session) {
-    pastChatTitle.textContent = session.title || "Conversation";
+    const opening = session.turns.find(turn => turn.role === "user")?.text;
+    pastChatTitle.textContent = session.title && opening?.startsWith(session.title)
+      ? opening.split("\n", 1)[0] : session.title || "Conversation";
     pastChatDate.textContent = sessionDate(session);
     pastChatDate.dateTime = new Date(session.startedAt).toISOString();
     pastChatEmpty.hidden = session.turns.length > 0;
@@ -407,15 +508,27 @@ export function syncHistoryView() {
     pastChatTurns.parentElement.scrollTop = 0;
     pastChatTitle.focus({ preventScroll: true });
   } else if (wasOpen && !chat.hidden) {
-    (desktop.matches ? message : openSidebar).focus();
+    openSidebar.focus();
   }
+  const routeHeader = !settingsPanel.hidden ? settingsPanel.querySelector("header")
+    : !library.hidden ? library.querySelector("header")
+    : session ? pastChat.querySelector("header") : document.body;
+  const chip = document.querySelector("#screen-chip");
+  if (chip.parentElement !== routeHeader) routeHeader.append(chip);
   renderHistory();
 }
 
 export function renderHistory() {
   const selected = selectedSession();
+  const heading = document.querySelector("#thread-title");
+  heading.textContent = activeConversation?.turns.find(turn => turn.role === "user")?.text.split("\n", 1)[0] || "New chat";
+  heading.title = heading.textContent;
   historyEmpty.hidden = sessions.length > 0;
-  historyList.replaceChildren(...sessions.map((session) => {
+  const today = new Date();
+  const yesterday = new Date();
+  yesterday.setDate(today.getDate() - 1);
+  let lastDay;
+  historyList.replaceChildren(...sessions.flatMap((session) => {
     const row = document.createElement("li");
     row.className = "history-entry";
     const entry = document.createElement("button");
@@ -439,7 +552,8 @@ export function renderHistory() {
     }
     const meta = document.createElement("small");
     meta.className = "history-meta";
-    meta.textContent = sessionDate(session);
+    const started = new Date(session.startedAt);
+    meta.textContent = started.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     entry.append(label, meta);
     entry.addEventListener("click", () => {
       setSidebar(false);
@@ -459,14 +573,20 @@ export function renderHistory() {
     remove.textContent = "×";
     remove.addEventListener("click", () => deleteSession(session));
     row.append(entry, remove);
-    return row;
+    const day = started.toDateString();
+    if (lastDay === day) return [row];
+    lastDay = day;
+    const group = document.createElement("li");
+    group.className = "history-day";
+    group.textContent = day === today.toDateString() ? "Today" : day === yesterday.toDateString() ? "Yesterday" :
+      started.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+    return [group, row];
   }));
 }
 
 export function setSidebar(open) {
   const wasOpen = !backdrop.hidden;
-  open = open && !desktop.matches;
-  sidebar.hidden = !open && !desktop.matches;
+  sidebar.hidden = !open;
   backdrop.hidden = !open;
   chat.inert = library.inert = settingsPanel.inert = open;
   settingsMenu.setAttribute("aria-expanded", String(open));
@@ -476,7 +596,7 @@ export function setSidebar(open) {
   if (open) requestAnimationFrame(() => {
     if (!backdrop.hidden) closeSidebar.focus();
   });
-  else if (wasOpen && !desktop.matches) (!settingsPanel.hidden ? settingsMenu : chat.hidden ? libraryMenu : pastChat.hidden ? openSidebar : pastChatMenu).focus();
+  else if (wasOpen) (!settingsPanel.hidden ? settingsMenu : chat.hidden ? libraryMenu : pastChat.hidden ? openSidebar : pastChatMenu).focus();
 }
 
 settingsMenu.addEventListener("click", () => setSidebar(true));
@@ -492,7 +612,7 @@ pastChatContinue.addEventListener("click", () => {
   showConversation(session);
   history.replaceState(null, "", "#chat");
   syncHistoryView();
-  message.focus();
+  document.querySelector("#transcript-toggle").focus();
 });
 pastChatDelete.addEventListener("click", () => {
   const session = selectedSession();
@@ -500,7 +620,6 @@ pastChatDelete.addEventListener("click", () => {
 });
 closeSidebar.addEventListener("click", () => setSidebar(false));
 backdrop.addEventListener("click", () => setSidebar(false));
-desktop.addEventListener("change", () => setSidebar(false));
 sidebar.addEventListener("keydown", (event) => {
   if (event.key === "Escape") setSidebar(false);
 });
