@@ -76,12 +76,16 @@ export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachTa
     <header><div class="identity"><strong>Sidekick</strong><span class="call-status" role="status"></span></div>
       <div class="controls"><button type="button" class="mute">Mute</button><button type="button" class="end">End call</button></div>
     </header>
-    <div class="talk-controls" role="group" aria-label="Microphone mode"></div>
-    <span class="mic-status" role="status"></span>
+    <div class="input-bar">
+      <div class="talk-controls" role="group" aria-label="Microphone mode"></div>
+      <span class="mic-status" role="status"></span>
+    </div>
     <div class="talk-hint" hidden></div>
+    <ol class="captions" aria-label="Conversation" tabindex="0"></ol>
+    <aside class="screen-context" aria-label="Screen context">
     <div class="sharing" hidden><span role="status"></span><button type="button">Stop sharing</button></div>
     <div class="question-visual" hidden><img alt="Snapshot used for your question"><span role="status"></span></div>
-    <ol class="captions" aria-label="Conversation" tabindex="0"></ol>
+    </aside>
     <form><textarea rows="1" aria-label="Message" placeholder="Ask Sidekick"></textarea><button type="submit">Send</button></form>
   </main>`;
   const root = doc.querySelector("main");
@@ -102,7 +106,7 @@ export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachTa
   function syncPage() {
     doc.documentElement.dataset.theme = document.documentElement.dataset.theme;
     sharing.hidden = chip.hidden;
-    const text = chip.querySelector("[role=status]").textContent;
+    const text = chip.dataset.source || chip.querySelector("[role=status]").textContent;
     if (sharingStatus.textContent !== text) sharingStatus.textContent = text;
   }
   const observer = new MutationObserver(syncPage);
