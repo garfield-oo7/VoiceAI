@@ -30,7 +30,14 @@ class Element extends EventTarget {
   contains(element) { return element === this; }
   before() {}
   after() {}
-  querySelector(s) { return element(s); }
+  remove() {
+    const siblings = this.parentElement.children;
+    siblings.splice(siblings.indexOf(this), 1);
+  }
+  querySelector(s) {
+    if (s === ".turn-frame") return this.children.find(child => child.className === "turn-frame");
+    return element(s);
+  }
   querySelectorAll() { return []; }
   getAttribute(k) { return this.attrs.get(k); }
   setAttribute(k, v) { this.attrs.set(k, v); }
@@ -284,9 +291,9 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     const caption = () => panel.querySelector("span").textContent;
     const image = () => panel.querySelector("img").getAttribute("src");
     const frame = pixels => Object.assign(element("#phone-camera"), { readyState: 2, videoWidth: 40, videoHeight: 40, pixels });
-    async function ask() {
+    async function ask(row = new Element()) {
       const start = peer.channel.sent.length;
-      call.sendTyped(active, store.recordTurn(active.conversation, "user", "What word?"), new Element());
+      call.sendTyped(active, store.recordTurn(active.conversation, "user", "What word?"), row);
       await until(() => peer.channel.sent.slice(start).some(e => e.type === "response.create"));
       const events = peer.channel.sent.slice(start);
       peer.event({ type: "response.created", response: { id: "reply" } });
@@ -300,11 +307,14 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     const first = await ask();
     assert.equal(first.find(e => e.item?.content[0]?.type === "input_image").item.content[0].image_url, image());
     assert.match(caption(), /snapshot sent/i);
-    const repeat = await ask();
+    const repeatedRow = new Element();
+    const repeat = await ask(repeatedRow);
+    assert.match(repeatedRow.querySelector(".turn-frame").children[1].textContent, /unchanged/i);
     assert.equal(caption(), "Screen unchanged");
     const reused = repeat.find(e => e.item?.role === "system");
     peer.event({ type: "error", error: { event_id: reused.event_id, message: "Rejected reuse" } });
     assert.equal(caption(), "No picture for this question");
+    assert.deepEqual(repeatedRow.querySelector(".turn-frame").children.map(node => node.textContent), ["No picture for this question"]);
     track.label = "Second window";
     track.dispatchEvent(new Event("capturehandlechange"));
     assert.match(element("#screen-status").textContent, /Second window/);

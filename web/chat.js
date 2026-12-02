@@ -291,7 +291,7 @@ export async function sendText(text) {
       return;
     }
     const userText = text || describeAttachments(shared);
-    const row = addTranscript("user", userText, { attachments: shared });
+    const row = addTranscript("user", userText, { attachments: shared, follow: true });
     const turn = recordTurn(conversation, "user", userText, { attachments: shared, generated: !text });
     const call = callFor(conversation);
     const book = conversation.book;
