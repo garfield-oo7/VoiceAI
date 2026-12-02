@@ -63,7 +63,7 @@ export function bindVoiceKeys(win, { getCall, preferences, beginTalking, endTalk
     press = null;
     if (!active) return;
     clearTimeout(active.timer);
-    if (active.call !== getCall()) return;
+    if (active.call !== getCall() || active.gesture !== active.call.mic.gesture) return;
     if (active.action === "hold") {
       if (active.heldAt !== undefined && active.heldAt === active.call.mic.heldAt && active.call.mic.held) endTalking(commit);
     } else if (commit && active.onRelease) {
@@ -73,7 +73,7 @@ export function bindVoiceKeys(win, { getCall, preferences, beginTalking, endTalk
 
   function activate(active) {
     const call = active.call;
-    if (call !== getCall() || call.link !== "live" || preferences() !== active.settings
+    if (active.gesture !== call.mic.gesture || call.mic.switching || call !== getCall() || call.link !== "live" || preferences() !== active.settings
       || call.mic.ptt !== (active.action !== "mute")) return;
     if (active.action === "mute") setMuted(!call.mic.userMuted);
     else if (active.action === "tap" && call.mic.held) endTalking(true);
@@ -95,14 +95,14 @@ export function bindVoiceKeys(win, { getCall, preferences, beginTalking, endTalk
       return;
     }
     const call = getCall();
-    if (call?.link !== "live" || event.defaultPrevented || event.isComposing || down.size !== 1
+    if (call?.link !== "live" || call.mic.switching || event.defaultPrevented || event.isComposing || down.size !== 1
       || !soloKey(event) || event.target.closest?.(CONTROL)) return;
     const settings = preferences();
     const binding = call.mic.ptt ? settings.talk : settings.mute;
     if (code !== binding.code) return;
     const action = call.mic.ptt ? settings.mode : "mute";
     const modifier = MODIFIER.test(code);
-    const active = press = { code, call, action, settings, onRelease: modifier && action !== "hold" };
+    const active = press = { code, call, gesture: call.mic.gesture, action, settings, onRelease: modifier && action !== "hold" };
     if (!modifier) event.preventDefault();
     // Give a modifier chord time to form before interrupting a reply. A later chord discards the held audio.
     if (modifier && action === "hold") active.timer = setTimeout(() => activate(active), 180);

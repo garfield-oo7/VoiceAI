@@ -122,6 +122,11 @@
           </section>
 
           <div class="compose">
+            <div class="question-visual" id="question-visual" hidden><img alt="Snapshot sent with your question"><span role="status"></span></div>
+            <div class="talk-controls">
+              <div class="voice-tiers" id="talk-options" role="group" aria-label="Microphone mode"></div>
+              <span id="mic-status" role="status" hidden></span>
+            </div>
             <div class="compose-status">
               <p class="status" id="status" data-state="idle" role="status"></p>
               <button class="status-retry" id="retry-call" type="button" hidden>Retry</button>
@@ -161,7 +166,6 @@
                         <div class="voice-tiers" id="pace-options" role="group" aria-labelledby="pace-label"></div>
                       </div>
                     </div>
-                    <div class="voice-tiers" id="talk-options" role="group" aria-label="Microphone mode"></div>
                     <div class="shortcut-settings">
                       <span id="talk-key-label">Push-to-talk key</span>
                       <button id="talk-key" type="button" aria-labelledby="talk-key-label talk-key"></button>

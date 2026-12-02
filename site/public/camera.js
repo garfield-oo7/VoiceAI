@@ -10,7 +10,7 @@ const FRAME_WIDTH = 640;
 const CAMERA_ID_KEY = "sidekick.cameraId";
 const FACING_KEY = "sidekick.facing";
 
-const video = document.querySelector("#phone-camera");
+let video = document.querySelector("#phone-camera");
 const image = document.querySelector("#xiao-camera");
 const cameraPanel = document.querySelector("#camera-panel");
 const cameraToggle = document.querySelector("#camera-toggle");
@@ -149,6 +149,7 @@ export async function updateCamera(retry = false) {
 
   const preview = { source, usePhone, deviceId, facing, opening: Boolean(source) };
   camera = preview;
+  visualChanges.dispatchEvent(new Event("sourcechange"));
   if (source === "screen") {
     await openScreen(preview);
     return;
@@ -218,21 +219,45 @@ function screenPause(track) {
   return "";
 }
 
+function screenLabel(track) {
+  const surface = track.getSettings().displaySurface;
+  const fallback = { browser: "Shared tab", window: "Shared window", monitor: "Shared screen" };
+  const label = track.label?.trim();
+  return !label || /^(?:[a-z-]+:\/\/|(?:screen|window|monitor|tab)[: #_-]*[\da-f:-]*$)/i.test(label)
+    ? fallback[surface] || "Shared screen" : label;
+}
+
 function refreshScreen(preview, switched = false) {
   if (camera !== preview || !preview.track) return;
   const pause = screenPause(preview.track);
-  if (pause === preview.pause && !switched) return;
+  const label = screenLabel(preview.track);
+  if (pause === preview.pause && label === preview.label && !switched) return;
   preview.frames?.abort();
   preview.frames = pause ? null : new AbortController();
+  preview.revision = {};
+  preview.label = label;
   preview.pause = pause;
+  // A video element can retain the last source's decoded pixels after a track switch.
+  // A fresh player starts with no frame, even if grabFrame is unavailable.
+  const fresh = video.cloneNode(false);
+  video.replaceWith(fresh);
+  video.srcObject = null;
+  video = fresh;
   video.hidden = Boolean(pause);
+  if (!pause) {
+    video.srcObject = preview.stream;
+    void video.play().catch(() => {});
+  }
+  screenChip.dataset.source = pause ? label + " · " + pause : label;
   screenChip.hidden = false;
-  screenStatus.textContent = pause || "Sidekick can see your screen";
+  screenStatus.textContent = label + " · " + (pause || "Snapshots go with each question");
+  visualChanges.dispatchEvent(new Event("sourcechange"));
   showCameraMessage("");
 }
 
 async function openScreen(preview) {
   showCameraMessage("Choose a tab, window or screen…");
+  visualChanges.dispatchEvent(new CustomEvent("screenpicker", { detail: preview }));
   try {
     const stream = await navigator.mediaDevices.getDisplayMedia({
       video: true, audio: false, selfBrowserSurface: "exclude",
@@ -248,9 +273,8 @@ async function openScreen(preview) {
     track.addEventListener("unmute", () => refreshScreen(preview));
     track.addEventListener("capturehandlechange", () => refreshScreen(preview, true));
     video.classList.remove("is-mirrored");
-    video.srcObject = stream;
     refreshScreen(preview);
-    await video.play();
+    visualChanges.dispatchEvent(new CustomEvent("screengranted", { detail: preview }));
   } catch {
     if (camera !== preview) return;
     preview.frames?.abort();

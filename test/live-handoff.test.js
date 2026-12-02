@@ -10,14 +10,24 @@ class Element extends EventTarget {
     this.dataset = {};
     this.attrs = new Map();
     this.style = { setProperty() {} };
-    this.classList = { toggle() {} };
+    this.classList = { toggle() {}, remove() {} };
     this.options = [];
     this.hidden = true;
     this.textContent = "";
   }
   get ownerDocument() { return document; }
-  getContext() { return {}; }
+  getContext() { return { fillRect() {}, drawImage: video => { this.pixels = video.pixels; } }; }
+  toDataURL() { return "data:image/jpeg;base64," + this.pixels; }
+  getAnimations() { return []; }
+  animate() {}
+  cloneNode() { return Object.assign(new Element(), { readyState: 0, videoWidth: 0, videoHeight: 0 }); }
+  replaceWith(fresh) { elements.set("#phone-camera", fresh); }
+  set src(value) { this.setAttribute("src", value); }
+  get src() { return this.getAttribute("src"); }
+  focus() { this.ownerDocument.activeElement = this; }
   closest() { return this; }
+  setPointerCapture() {}
+  contains(element) { return element === this; }
   before() {}
   after() {}
   querySelector(s) { return element(s); }
@@ -74,6 +84,7 @@ class Peer extends EventTarget {
     this.connectionState = "connected";
     this.channel.readyState = "open";
     this.channel.onopen();
+    if (sdp === "site answer") this.event({ type: "session.updated", session: {} });
     if (sdp !== "live answer") return;
     this.event({ type: "session.started", session: { id: "live_test", model: "gpt-live-1.1" } });
   }
@@ -91,7 +102,15 @@ async function until(condition) {
 
 test("camera switch drains Live, queues typing, silently replays both ways and preserves mute", async t => {
   globalThis.location = new URL("http://localhost/");
-  globalThis.window = Object.assign(new EventTarget(), { RTCPeerConnection: Peer, requestAnimationFrame: () => 1, cancelAnimationFrame() {} });
+  let pipRequests = 0;
+  globalThis.window = Object.assign(new EventTarget(), {
+    RTCPeerConnection: Peer, requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+    navigator: { userAgent: "Firefox/151.0" },
+    documentPictureInPicture: { async requestWindow() {
+      pipRequests++;
+      throw new Error("Pin permission denied");
+    } },
+  });
   globalThis.document = Object.assign(new Element(), { defaultView: window, title: "Sidekick",
     createElement: () => new Element(), visibilityState: "hidden" });
   globalThis.matchMedia = () => new Element();
@@ -116,11 +135,12 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   let toggle;
   element("#allow-interrupt").before = label => { toggle = label.children[0]; };
   let principal = "owner";
+  let delayGrant;
   const offers = [];
   const forecasts = [];
   const lookups = [];
   globalThis.fetch = async (url, init) => {
-    if (String(url).endsWith("api/auth/me")) return Response.json({ kind: principal, liveBeta: principal === "owner", voiceRelay: principal === "visitor" });
+    if (String(url).endsWith("api/auth/me")) return Response.json({ kind: principal, liveBeta: principal === "owner", voiceRelay: principal === "visitor", idleEndSeconds: principal === "visitor" ? 60 : 0 });
     if (String(url).endsWith("session")) {
       const body = JSON.parse(init.body);
       offers.push(body);
@@ -129,8 +149,13 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
         assert.equal(body.sdp, "gathered SDP");
         return Response.json({ kind: "live", call: "live_test", sdp: "live answer" });
       }
+      if (principal === "visitor") {
+        await delayGrant?.promise;
+        return Response.json({ sdp: "site answer", call: "site_test", paidSeconds: 180 });
+      }
       return Response.json({ value: "mock" });
     }
+    if (String(url).endsWith("session/end")) return Response.json({});
     if (String(url) === "api/lookup") {
       lookups.push(JSON.parse(init.body));
       return Response.json({ answer: "Open today", sources: [{ title: "Opening hours", url: "https://example.org/hours" }] });
@@ -153,6 +178,10 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   store.connectStore({ kind: "guest", renderMemories() {}, renderHistory() {} });
   call.connectCall({ shareWithCall() {} });
   settings.connectSettings({ changed: call.applySettings });
+  window.document = document;
+  document.closest = () => null;
+  const stage = await import("../web/live/stage.js");
+  stage.connectStage(call);
   assert.equal(settings.voiceShortcuts.mode, "tap");
   t.after(() => call.stopCall());
   assert.equal(settings.selectedOptions().model, "gpt-realtime-2.1");
@@ -231,9 +260,192 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   call.stopCall();
   peers.at(-1).event({ type: "session.closed" });
   await until(() => peers.at(-1).connectionState === "closed");
+  await t.test("video fallback clears old source pixels, labels each question and handles backend rejection", async t => {
+    t.after(() => call.stopCall());
+    toggle.checked = false;
+    toggle.dispatchEvent(new Event("change"));
+    const capture = stream(true);
+    const [track] = capture.getTracks();
+    track.label = "First window";
+    track.getSettings = () => ({ displaySurface: "window" });
+    navigator.mediaDevices.getDisplayMedia = async () => capture;
+    element('input[name="camera"]:checked').value = "screen";
+    camera.startCamera();
+    await until(() => element("#screen-status").textContent.includes("First window"));
+    const [handsFree, ptt] = element("#talk-options").children;
+    ptt.dispatchEvent(new Event("click"));
+    t.after(() => handsFree.dispatchEvent(new Event("click")));
+    assert.equal(globalThis.ImageCapture, undefined);
+    await call.startCall();
+    const active = transport.currentCall;
+    const peer = active.peer;
+    const panel = element("#question-visual");
+    const caption = () => panel.querySelector("span").textContent;
+    const image = () => panel.querySelector("img").getAttribute("src");
+    const frame = pixels => Object.assign(element("#phone-camera"), { readyState: 2, videoWidth: 40, videoHeight: 40, pixels });
+    async function ask() {
+      const start = peer.channel.sent.length;
+      call.sendTyped(active, store.recordTurn(active.conversation, "user", "What word?"), new Element());
+      await until(() => peer.channel.sent.slice(start).some(e => e.type === "response.create"));
+      const events = peer.channel.sent.slice(start);
+      peer.event({ type: "response.created", response: { id: "reply" } });
+      peer.event({ type: "response.done", response: { id: "reply", status: "completed", output: [] } });
+      return events;
+    }
+    frame("FIRST");
+    const first = await ask();
+    assert.equal(first.find(e => e.item?.content[0]?.type === "input_image").item.content[0].image_url, image());
+    assert.match(caption(), /snapshot sent/i);
+    const repeat = await ask();
+    assert.equal(caption(), "Screen unchanged");
+    const reused = repeat.find(e => e.item?.role === "system");
+    peer.event({ type: "error", error: { event_id: reused.event_id, message: "Rejected reuse" } });
+    assert.equal(caption(), "No picture for this question");
+    track.label = "Second window";
+    track.dispatchEvent(new Event("capturehandlechange"));
+    assert.match(element("#screen-status").textContent, /Second window/);
+    assert.ok(panel.hidden);
+    const transition = await ask();
+    assert.ok(!transition.some(e => e.item?.content[0]?.type === "input_image"));
+    assert.equal(caption(), "No picture for this question");
+    frame("SECOND");
+    await ask();
+    assert.equal(image(), "data:image/jpeg;base64,SECOND");
+    await t.test("a cancelled push-to-talk hold keeps the last sent snapshot", () => {
+      assert.ok(call.beginTalking());
+      call.endTalking(false);
+      assert.equal(image(), "data:image/jpeg;base64,SECOND");
+      assert.equal(panel.hidden, false);
+    });
+    await t.test("a source switch during capture labels the question and discards the old image", async () => {
+      const events = ask();
+      track.label = "Third window";
+      track.dispatchEvent(new Event("capturehandlechange"));
+      assert.ok(!(await events).some(e => e.item?.content[0]?.type === "input_image"));
+      assert.equal(image(), undefined);
+      assert.equal(caption(), "No picture for this question");
+      assert.equal(panel.hidden, false);
+    });
+    camera.stopScreen();
+    assert.ok(panel.hidden);
+    assert.equal(image(), undefined);
+  });
+  await t.test("Start voice requests the orb once for an existing share in the click handler", async t => {
+    t.after(() => call.stopCall());
+    const share = async label => {
+      const capture = stream(true);
+      capture.getVideoTracks()[0].label = label;
+      navigator.mediaDevices.getDisplayMedia = async () => capture;
+      element('input[name="camera"]:checked').value = "screen";
+      camera.startCamera();
+      await until(() => element("#screen-status").textContent.includes(label));
+    };
+    const before = pipRequests;
+    await call.startCall();
+    await share("Share during call");
+    assert.equal(pipRequests, before + 1);
+    call.stopCall();
+    await share("Share before call");
+    assert.equal(pipRequests, before + 1);
+    element("#call").dispatchEvent(new Event("click"));
+    assert.equal(pipRequests, before + 2);
+    await until(() => transport.currentCall?.link === "live");
+    assert.equal(pipRequests, before + 2);
+    assert.equal(element("#pin-sidekick").hidden, false);
+  });
+  await t.test("pointer mode selection focuses the talk control and keyboard selection keeps focus", () => {
+    const [handsFree, ptt] = element("#talk-options").children;
+    ptt.focus();
+    ptt.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+    assert.ok(document.activeElement === element("#call"), "pointer selection should focus the stage talk control");
+    handsFree.focus();
+    handsFree.dispatchEvent(Object.assign(new Event("click"), { detail: 0 }));
+    assert.ok(document.activeElement === handsFree, "keyboard selection should keep focus on the mode button");
+  });
   // Same synced frontend, same browser storage, authenticated as a Site visitor.
   principal = "visitor";
   await auth.gate();
+  await t.test("Site holds the pointer and keyboard with Tap saved, and gates rapid mode changes", async t => {
+    t.after(() => { delayGrant?.resolve(); delayGrant = null; call.stopCall(); });
+    settings.connectSettings({ changed: call.applySettings });
+    const [handsFree, ptt] = element("#talk-options").children;
+    const select = button => button.dispatchEvent(new Event("click"));
+    select(ptt);
+    await call.startCall();
+    const site = transport.currentCall;
+    const mic = site.peer.mic;
+    const orb = element("#voice-orb");
+    document.elementFromPoint = () => orb;
+    const pointer = type => orb.dispatchEvent(Object.assign(new Event(type), { button: 0, isPrimary: true, pointerId: 1 }));
+    const key = type => document.dispatchEvent(Object.assign(new Event(type), { code: "KeyK" }));
+    assert.equal(mic.enabled, false);
+    pointer("pointerdown");
+    assert.equal(mic.enabled, true);
+    pointer("pointerup");
+    select(orb);
+    assert.equal(mic.enabled, false);
+    key("keydown");
+    assert.equal(mic.enabled, true);
+    key("keyup");
+    assert.equal(mic.enabled, false);
+    pointer("pointerdown");
+    const first = site.peer;
+    delayGrant = Promise.withResolvers();
+    const gate = [];
+    let enabled = mic.enabled;
+    Object.defineProperty(mic, "enabled", { get: () => enabled, set(value) { gate.push(value); enabled = value; } });
+    select(handsFree);
+    assert.equal(mic.enabled, false);
+    assert.match(element("#mic-status").textContent, /switch/i);
+    assert.equal(first.channel.sent.at(-1).type, "input_audio_buffer.clear");
+    await until(() => offers.at(-1).pushToTalk === false);
+    select(ptt);
+    assert.equal(call.beginTalking(), false);
+    delayGrant.resolve();
+    await until(() => site.link === "live" && site.peer !== first && site.mic.ptt);
+    pointer("pointerup");
+    assert.equal(mic.enabled, false);
+    assert.match(element("#mic-status").textContent, /hold/i);
+    assert.ok(gate.length && gate.every(enabled => !enabled), "no peer opened the mic during the switch");
+    delayGrant = null;
+    let now = performance.now();
+    t.mock.method(performance, "now", () => now);
+    const answering = site.peer;
+    pointer("pointerdown");
+    now += 400;
+    pointer("pointerup");
+    assert.ok(answering.channel.sent.some(event => event.type === "input_audio_buffer.commit"));
+    answering.event({ type: "response.created", response: { id: "answering" } });
+    select(handsFree);
+    assert.equal(mic.enabled, false);
+    assert.equal(call.beginTalking(), false);
+    assert.equal(answering.connectionState, "connected");
+    answering.event({ type: "response.done", response: { id: "answering", status: "completed", output: [] } });
+    await until(() => site.link === "live" && site.peer !== answering);
+    assert.equal(mic.enabled, true);
+    assert.equal(element("#mic-status").textContent, "Mic open");
+    call.stopCall();
+    select(ptt);
+  });
+  await t.test("a switch at 59 seconds preserves the Site quiet deadline and explains hangup", async t => {
+    let now = 0;
+    t.mock.method(performance, "now", () => now);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await call.startCall();
+    const site = transport.currentCall;
+    assert.equal(site.link, "live");
+    now = 59_000;
+    t.mock.timers.tick(now);
+    assert.equal(transport.currentCall, site);
+    delayGrant = Promise.withResolvers();
+    element("#talk-options").children[0].dispatchEvent(new Event("click"));
+    now += 1000;
+    t.mock.timers.tick(1000);
+    assert.equal(transport.currentCall, null);
+    assert.match(element("#status").textContent, /ended after a minute of quiet/i);
+    delayGrant.resolve();
+    delayGrant = null;
+  });
   const siteAuth = await import("../site/public/auth.js");
   const siteSettings = await import("../site/public/settings.js");
   await siteAuth.gate();

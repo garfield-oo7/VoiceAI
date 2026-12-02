@@ -92,3 +92,14 @@ test("Stop invalidates queued frames and cannot delete a later screenshot", () =
   assert.equal(slot.current.image, "screenshot");
   assert.equal(events.length, 5);
 });
+
+test("a reused frame identifies both the image and the reuse message that can be rejected", () => {
+  const events = [];
+  const slot = new ScreenItem(event => events.push(event));
+  const first = slot.show(jpeg);
+  const next = slot.show(jpeg);
+  assert.deepEqual(first, { kind: "sent", itemId: events[0].item.id, eventId: events[0].event_id });
+  assert.deepEqual(next, { kind: "reused", itemId: first.itemId, eventId: events[1].event_id });
+  assert.ok(next.eventId);
+  assert.notEqual(next.eventId, first.eventId);
+});
