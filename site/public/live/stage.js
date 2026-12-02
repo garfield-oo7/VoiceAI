@@ -16,6 +16,7 @@ const voiceOrb = document.querySelector("#voice-orb");
 const retryButton = document.querySelector("#retry-call");
 
 /** Call actions app.js registers at boot, so the controls never import the call. */
+const isSafari = /Version\/.*Safari\//.test(navigator.userAgent);
 const hooks = {};
 export function connectStage(actions) {
   Object.assign(hooks, actions);
@@ -28,7 +29,7 @@ export function connectStage(actions) {
   visualChanges.addEventListener("screenpicker", ({ detail: share }) => {
     picker = { call: currentCall, share };
     // Safari keeps activation for its window picker if PiP starts on an already playing video.
-    if (currentCall && videoPip?.ready && !videoPip.active() && /Version\/.*Safari\//.test(navigator.userAgent)) {
+    if (currentCall && videoPip?.ready && !videoPip.active() && isSafari) {
       void videoPip.open().catch(() => {});
     }
   });
@@ -254,7 +255,12 @@ export function render(call) {
   renderVisual(call);
   if (videoPip && call && call !== videoCall) {
     videoCall = call;
-    try { videoPip.prepare(); } catch (error) { console.warn("Could not prepare floating status.", error); }
+    try {
+      videoPip.prepare();
+      if (isSafari && camera?.source === "screen" && camera.track?.readyState === "live") {
+        void videoPip.open().catch(() => {});
+      }
+    } catch (error) { console.warn("Could not prepare floating status.", error); }
   }
   floatButton.hidden = !videoPip || !call || videoPip.active();
   const muted = Boolean(call?.mic.userMuted);
