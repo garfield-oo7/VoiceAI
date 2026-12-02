@@ -87,7 +87,7 @@
           <div class="reader">
             <section class="welcome" id="welcome" aria-labelledby="welcome-title">
               <div class="speech-mark" aria-hidden="true"><i></i><i></i></div>
-              <h2 id="welcome-title">What’s on<br>your mind?</h2>
+              <h2 id="welcome-title">What’s on <br>your mind?</h2>
               <p>Talk it through with Sidekick, or write a question below.</p>
               <div id="suggestions" class="suggestions">
                 <button type="button" data-prompt="Help me think through a decision.">Help me think through a decision <span aria-hidden="true">↗</span></button>
@@ -101,12 +101,14 @@
           <div class="compose">
             <p class="status" id="text-status" data-state="idle" role="status"></p>
             <div class="source-row">
-              <span id="capture-source" role="status"></span>
+              <span id="capture-source" class="visually-hidden" role="status"></span>
+              <span id="source-name" aria-hidden="true"></span>
               <button id="show-preview" type="button" aria-expanded="false" aria-controls="preview-pop" hidden>Preview</button>
               <button id="stop-capture" type="button" hidden>Stop sharing</button>
             </div>
             <div id="preview-pop" hidden>
               <section class="camera-panel" id="camera-panel" aria-label="Camera or screen preview" hidden>
+                <h2>Live preview</h2>
                 <div class="viewfinder">
                   <video id="phone-camera" autoplay muted playsinline hidden></video>
                   <img id="xiao-camera" alt="Camera preview" hidden>

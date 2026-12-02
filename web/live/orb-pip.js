@@ -105,14 +105,21 @@ export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachTa
   const sharing = root.querySelector(".sharing");
   function syncPage() {
     doc.documentElement.dataset.theme = document.documentElement.dataset.theme;
-
   }
   const observer = new MutationObserver(syncPage);
   observer.observe(document.documentElement, { attributeFilter: ["data-theme"] });
   const transcript = document.querySelector("#transcript");
   const captions = root.querySelector(".captions");
+  let follow = true;
+  captions.addEventListener("scroll", () => {
+    follow = captions.scrollHeight - captions.clientHeight - captions.scrollTop < 32;
+  }, { signal });
+  const resize = new win.ResizeObserver(() => {
+    if (follow) captions.scrollTop = captions.scrollHeight;
+  });
+  resize.observe(captions);
+  signal.addEventListener("abort", () => resize.disconnect(), { once: true });
   function syncCaptions() {
-    const follow = captions.scrollHeight - captions.clientHeight - captions.scrollTop < 32;
     const rows = transcript.querySelectorAll(":scope > li:nth-last-child(-n + 24)");
     for (const [index, row] of rows.entries()) {
       let caption = captions.children[index];

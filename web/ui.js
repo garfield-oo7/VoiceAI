@@ -57,21 +57,30 @@ export function connectUi({ answer, resetConversation }) {
 
 const latest = document.querySelector("#latest");
 let followLatest = true;
+let lastScrollTop = 0;
+function scrollToLatest() {
+  transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
+  lastScrollTop = transcriptPanel.scrollTop;
+}
 latest.addEventListener("click", () => {
   followLatest = true;
   latest.hidden = true;
-  transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
+  scrollToLatest();
   transcriptPanel.focus({ preventScroll: true });
 });
 transcriptPanel.addEventListener("scroll", () => {
   if (transcriptPanel.clientHeight) {
-    followLatest = transcriptPanel.scrollHeight - transcriptPanel.scrollTop - transcriptPanel.clientHeight < 48;
+    const top = transcriptPanel.scrollTop;
+    const nearEnd = transcriptPanel.scrollHeight - top - transcriptPanel.clientHeight < 32;
+    if (nearEnd) followLatest = true;
+    else if (top < lastScrollTop) followLatest = false;
+    lastScrollTop = top;
     latest.hidden = followLatest;
   }
 });
 if (typeof ResizeObserver === "function") {
   const resize = new ResizeObserver(() => {
-    if (followLatest && transcriptPanel.clientHeight) transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
+    if (followLatest && transcriptPanel.clientHeight) scrollToLatest();
   });
   resize.observe(transcript);
   resize.observe(transcriptPanel);
@@ -108,7 +117,7 @@ export function showConversation(session) {
   followLatest = true;
   transcript.replaceChildren(...(session?.turns ?? []).map(recordedRow));
   renderTranscriptState();
-  transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
+  scrollToLatest();
 }
 
 function sourceList(sources) {
@@ -153,7 +162,7 @@ export function addTranscript(role, text, { lines, id, append = false, partial =
   if (!append && !partial) announcer.textContent = `${role === "user" ? "You" : BRAND}: ${text}`;
   line.after(...turnDetails(details, { live: true }));
   renderTranscriptState();
-  if (followLatest) transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
+  if (followLatest) scrollToLatest();
   return line.parentElement;
 }
 
@@ -466,7 +475,11 @@ export function renderHistory() {
   heading.textContent = activeConversation?.turns.find(turn => turn.role === "user")?.text.split("\n", 1)[0] || "New chat";
   heading.title = heading.textContent;
   historyEmpty.hidden = sessions.length > 0;
-  historyList.replaceChildren(...sessions.map((session) => {
+  const today = new Date();
+  const yesterday = new Date();
+  yesterday.setDate(today.getDate() - 1);
+  let lastDay;
+  historyList.replaceChildren(...sessions.flatMap((session) => {
     const row = document.createElement("li");
     row.className = "history-entry";
     const entry = document.createElement("button");
@@ -490,7 +503,8 @@ export function renderHistory() {
     }
     const meta = document.createElement("small");
     meta.className = "history-meta";
-    meta.textContent = sessionDate(session);
+    const started = new Date(session.startedAt);
+    meta.textContent = started.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     entry.append(label, meta);
     entry.addEventListener("click", () => {
       setSidebar(false);
@@ -510,7 +524,14 @@ export function renderHistory() {
     remove.textContent = "×";
     remove.addEventListener("click", () => deleteSession(session));
     row.append(entry, remove);
-    return row;
+    const day = started.toDateString();
+    if (lastDay === day) return [row];
+    lastDay = day;
+    const group = document.createElement("li");
+    group.className = "history-day";
+    group.textContent = day === today.toDateString() ? "Today" : day === yesterday.toDateString() ? "Yesterday" :
+      started.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+    return [group, row];
   }));
 }
 

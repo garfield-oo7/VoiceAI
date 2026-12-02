@@ -2,6 +2,7 @@ import { createVideoPip } from "./video-pip.js";
 import { canPinSidekick, createOrbPip, mountOrbView } from "./orb-pip.js";
 import { ariaKey, bindVoiceKeys, keyLabel } from "./shortcuts.js";
 import { camera, captureStatus, stopCapture, visualChanges } from "../camera.js";
+import { demo } from "../shared.js";
 import { micStatus } from "./microphone.js";
 import { attachTalkMode, cuesEnabled, voiceShortcuts } from "../settings.js";
 import { renderCallView } from "../ui.js";
@@ -100,7 +101,7 @@ const STOPPABLE = new Set(["thinking", "searching", "speaking"]);
 function canStop(call) {
   return STOPPABLE.has(voiceState(call)) || Boolean(call?.response && !call.response.cancelled);
 }
-const finePointer = matchMedia("(pointer: fine)");
+const keyboardHint = matchMedia("(pointer: fine) and (hover: hover) and (min-width: 600px)");
 /** A lookup this long with nothing playing gets a soft earcon, so silence does not read as a dropped call. */
 const SEARCH_CUE_MS = 2_500;
 let searchCue = null;
@@ -138,7 +139,11 @@ function renderMic(call, tap) {
     if (!indicator) continue;
     indicator.hidden = false;
     indicator.dataset.state = stateOfMic || "";
-    const text = !call ? "Mic off" : stateOfMic === "paused" && call.mic.echoGuard ? "Mic paused while Sidekick speaks" : stateOfMic === "hold-to-talk" && tap ? "Mic closed · tap to talk" : MIC_LABELS[stateOfMic] || "";
+    let text = MIC_LABELS[stateOfMic] || "Mic off";
+    if (stateOfMic === "hold-to-talk" && tap) text = "Mic closed · tap to talk";
+    if (stateOfMic === "paused" && call.mic.echoGuard) {
+      text = voiceState(call) === "speaking" ? "Mic paused while Sidekick speaks" : "Mic reopening after reply";
+    }
     if (indicator.textContent !== text) indicator.textContent = text;
   }
 }
@@ -146,13 +151,18 @@ function renderMic(call, tap) {
 function renderCapture() {
   const { name, reason } = captureStatus();
   const label = name ? "Sidekick is looking at: " + name : (reason ? "Sidekick can't see anything · " + reason : "No source selected");
-  document.querySelector(".source-row").hidden = !name && !reason && !camera?.source;
+  document.querySelector(".source-row").hidden = !demo && !name && !reason && !camera?.source;
   const preview = document.querySelector("#show-preview");
-  preview.hidden = !camera?.source;
+  preview.hidden = !demo && !camera?.source;
   if (preview.hidden) {
     preview.setAttribute("aria-expanded", "false");
     document.querySelector("#preview-pop").hidden = true;
   }
+  const sourceName = document.querySelector("#source-name");
+  const summary = name || reason || (demo ? "Sample camera preview" : "Starting capture…");
+  if (sourceName.textContent !== summary) sourceName.textContent = summary;
+  sourceName.title = summary;
+  sourceName.dataset.ready = String(Boolean(name));
   const source = document.querySelector("#capture-source");
   if (source.textContent !== label) source.textContent = label;
   document.querySelector("#capture-hint").hidden = !name;
@@ -206,9 +216,12 @@ export function render(call) {
   const verb = tap ? "Tap" : "Hold";
   const purpose = tap && call?.mic.held ? "to send" : "to talk";
   const gesture = verb + " " + purpose;
-  const hint = finePointer.matches ? verb + " " + keyLabel(voiceShortcuts.talk) + " " + purpose : gesture;
+  const hint = keyboardHint.matches && !navigator.maxTouchPoints ? verb + " " + keyLabel(voiceShortcuts.talk) + " " + purpose : gesture;
   const showHint = ptt && (state === "listening" || (state === "hearing" && tap && call.mic.held));
-  const label = showHint ? hint : state === "listening" ? "Ready" : state === "hearing" && ptt ? "Recording…" : LABELS[state];
+  let label = LABELS[state];
+  if (state === "listening") label = call.mic.echoGuard ? "Reply finished" : micStatus(call) === "open" ? "Listening" : "Ready";
+  if (state === "hearing" && ptt) label = "Recording…";
+  if (showHint) label = hint;
   const switching = call?.switching || (call?.relinkWanted && call.hybridChange);
   const switchLabel = call?.live && call.link === "live" && !call.live.measured && !call.mic.userMuted
     ? "Mute to switch voice models." : "Switching…";
@@ -516,3 +529,4 @@ audioUnlock.addEventListener("click", () => {
 });
 // Draw the idle state at load, so data-voice-state is always set.
 render(null);
+keyboardHint.addEventListener("change", () => render(currentCall));

@@ -276,6 +276,7 @@ export async function sendText(text) {
     return;
   }
   const source = camera?.source;
+  let pendingPhotoRow;
   const request = new AbortController();
   textRequest = request;
   message.value = "";
@@ -333,6 +334,7 @@ export async function sendText(text) {
     request.memorySources = new Set();
     chatMemory?.trackReplay(replay, request.memorySources);
     const turns = replay.map(({ role, text, confirm }) => ({ role, text: text.slice(0, 4000), confirm }));
+    if (photo) pendingPhotoRow = row;
     const response = await api(API.chat, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -349,6 +351,7 @@ export async function sendText(text) {
     if (photo) {
       flashShutter();
       addFrameThumb(row, photo, source);
+      pendingPhotoRow = null;
     }
     if (result.memory && photo) void addMemory({ ...result.memory, image: photo }, source);
     if (result.book && conversation.book?.id === result.book.id) conversation.book = null;
@@ -357,7 +360,10 @@ export async function sendText(text) {
     if (currentCall?.link === "live") sendVoiceContext(currentCall, reply);
     setTextStatus();
   } catch (error) {
-    if (textRequest === request) setTextStatus(error.message, "error");
+    if (textRequest === request) {
+      if (pendingPhotoRow) addFrameThumb(pendingPhotoRow, null, source, "unavailable");
+      setTextStatus(error.message, "error");
+    }
   } finally {
     if (textRequest === request) {
       textRequest = null;
