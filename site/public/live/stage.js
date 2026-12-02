@@ -19,7 +19,10 @@ const hooks = {};
 export function connectStage(actions) {
   Object.assign(hooks, actions);
   attachVoiceKeys(window);
-  for (const type of ["status", "sourcechange"]) visualChanges.addEventListener(type, () => renderCapture());
+  for (const type of ["status", "sourcechange"]) visualChanges.addEventListener(type, () => {
+    renderCapture();
+    renderVisual(currentCall);
+  });
   let picker;
   visualChanges.addEventListener("screenpicker", ({ detail: share }) => {
     picker = { call: currentCall, share };
@@ -142,13 +145,21 @@ function renderMic(call, tap) {
 
 function renderCapture() {
   const { name, reason } = captureStatus();
-  const label = name ? "Sidekick is looking at: " + name : ["Sidekick can't see anything", reason].filter(Boolean).join(" · ");
+  const label = name ? "Sidekick is looking at: " + name : (reason ? "Sidekick can't see anything · " + reason : "No source selected");
   const source = document.querySelector("#capture-source");
   if (source.textContent !== label) source.textContent = label;
   document.querySelector("#capture-hint").hidden = !name;
   const stop = document.querySelector("#stop-capture");
   stop.hidden = !camera?.source;
   stop.textContent = camera?.failed ? "Dismiss" : camera?.opening ? "Cancel" : camera?.source === "screen" ? "Stop sharing" : "Turn off camera";
+  if (camera?.source && camera.source !== "screen") {
+    const chip = document.querySelector("#screen-chip");
+    chip.hidden = false;
+    document.querySelector("#screen-status").textContent = name || reason || "Camera";
+  }
+  const routeStop = document.querySelector("#stop-screen");
+  routeStop.textContent = stop.textContent;
+  routeStop.setAttribute("aria-label", camera?.source === "screen" ? "Stop sharing your screen" : stop.textContent);
   videoPip?.draw();
   const sharing = pinned.view?.sharing;
   if (sharing) {
@@ -161,9 +172,9 @@ function renderCapture() {
 
 function renderVisual(call) {
   const visual = call?.questionVisual;
+  const waiting = Boolean(call && !visual && captureStatus().name);
   for (const panel of [document.querySelector("#question-visual"), pinned.view?.visual]) {
     if (!panel) continue;
-    const waiting = panel === pinned.view?.visual && camera?.source === "screen" && camera.track && !camera.pause;
     panel.hidden = !visual && !waiting;
     const thumb = panel.querySelector("img");
     if (visual?.image && thumb.getAttribute("src") !== visual.image) thumb.src = visual.image;

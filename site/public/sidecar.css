@@ -183,3 +183,34 @@
   .source-desk { max-height: 10rem; }
   .stage { min-height: 19rem; }
 }
+/* Source selection and Stop capture live above the preview while it is open. */
+.source-desk:has(.camera-panel:not([hidden])) .source-actions :is(#share-screen,#camera-toggle) { display: none; }
+.source-desk:has(.camera-panel:not([hidden])) .source-actions:has(.call-sharing[hidden]) { display: none; }
+#camera-screen:has(#call-sharing[hidden]) .screen-source:not([hidden]) { display: inline-flex; }
+#question-visual:has(img:not([hidden]))::before { content: "Last sent"; color: var(--muted); font-size: .7rem; }
+#question-visual { flex-wrap: wrap; }
+#question-visual span { flex: 1 1 9rem; }
+#transcript .turn-frame img { width: 3.5rem; object-fit: contain; }
+.library-header .screen-chip,.past-chat-header .screen-chip { position: static; width: fit-content; max-width: 100%; margin-top: .5rem; border-radius: .65rem; }
+.screen-chip span { min-width: 0; overflow-wrap: anywhere; }
+.screen-chip button { flex: none; }
+.workspace:has(.camera-panel:not([hidden])) .stage:not([data-in-call]) #call { display: flex; width: auto; flex-basis: auto; gap: .45rem; padding: .3rem .65rem; border-radius: .5rem; }
+.workspace:has(.camera-panel:not([hidden])) .stage:not([data-in-call]) #call::after { content: "Call Sidekick"; font-size: .78rem; font-weight: 650; }
+@media (max-width: 799px) {
+  .camera-panel .sharing-note { display: none; }
+  .source-tools #question-visual { margin-top: .45rem; padding-top: .45rem; }
+}
+@media (max-width: 799px) {
+  .source-desk:has(.preview-toggle[aria-expanded="true"]) { max-height: 53%; }
+  .camera-panel .camera-controls { padding: .3rem .65rem; }
+  .camera-controls .source span { min-height: 1.85rem; }
+  .source-tools { padding: .4rem .65rem; }
+  #question-visual img { width: 3rem; max-height: 2.5rem; }
+}
+.desk-header #capture-source { flex: 0 1 auto; padding: .22rem .5rem; border: 1px solid var(--line); border-radius: .45rem; background: var(--tool); }
+.desk-header #stop-capture { margin-left: auto; }
+@media (max-width: 799px) {
+  .desk-header #capture-source { order: 1; max-width: 100%; }
+  .desk-header:has(#stop-capture:not([hidden])) #capture-source { flex-basis: 100%; }
+  .desk-header #stop-capture { margin-left: 0; }
+}

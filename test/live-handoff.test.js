@@ -416,6 +416,23 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
       assert.equal(transport.currentCall, active);
     });
   }
+  await t.test("Stop reply interrupts push to talk without hanging up", async t => {
+    const [handsFree, ptt] = element("#talk-options").children;
+    t.after(() => { call.stopCall(); handsFree.dispatchEvent(new Event("click")); });
+    ptt.dispatchEvent(new Event("click"));
+    await call.startCall();
+    const active = transport.currentCall;
+    const peer = active.peer;
+    const stop = element("#stop-reply");
+    call.sendTyped(active, store.recordTurn(active.conversation, "user", "Explain the agenda."), new Element());
+    peer.event({ type: transport.EVENT.responseCreated, response: { id: "agenda" } });
+    peer.event({ type: transport.EVENT.playbackStarted, response_id: "agenda" });
+    assert.equal(stop.hidden, false);
+    stop.dispatchEvent(new Event("click"));
+    assert.ok(peer.channel.sent.some(e => e.type === transport.EVENT.cancelResponse && e.response_id === "agenda"));
+    assert.equal(transport.currentCall, active);
+    assert.equal(element("#stop-voice").hidden, false);
+  });
   await t.test("pointer mode selection focuses the talk control and keyboard selection keeps focus", () => {
     const [handsFree, ptt] = element("#talk-options").children;
     ptt.focus();

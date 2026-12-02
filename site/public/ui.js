@@ -1,3 +1,4 @@
+import { canShareScreen } from "./camera.js";
 import { api } from "./auth.js";
 import { uploadLibraryImage } from "./library.js";
 import { API, BRAND } from "./shared.js";
@@ -54,9 +55,24 @@ export function connectUi({ answer, resetConversation }) {
   Object.assign(hooks, { answer, resetConversation });
 }
 
+let followLatest = true;
+transcriptPanel.addEventListener("scroll", () => {
+  if (transcriptPanel.clientHeight) {
+    followLatest = transcriptPanel.scrollHeight - transcriptPanel.scrollTop - transcriptPanel.clientHeight < 48;
+  }
+});
+if (typeof ResizeObserver === "function") {
+  const resize = new ResizeObserver(() => {
+    if (followLatest && transcriptPanel.clientHeight) transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
+  });
+  resize.observe(transcript);
+  resize.observe(transcriptPanel);
+}
+
 export function renderTranscriptState() {
   transcriptPanel.hidden = !transcript.childElementCount;
   welcome.hidden = !transcriptPanel.hidden;
+  if (transcriptPanel.hidden) followLatest = true;
 }
 
 function transcriptRow(role) {
@@ -80,6 +96,7 @@ function recordedRow(turn) {
 
 /** Show a conversation's recorded turns in the chat, as after a reload or Continue. */
 export function showConversation(session) {
+  followLatest = true;
   transcript.replaceChildren(...(session?.turns ?? []).map(recordedRow));
   renderTranscriptState();
   transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
@@ -115,8 +132,6 @@ function sourceList(sources) {
 export function addTranscript(role, text, { lines, id, append = false, partial = false, ...details } = {}) {
   let line = lines?.get(id);
   if (typeof text !== "string" || (!text.trim() && !(line && append))) return;
-  const followTranscript = transcriptPanel.hidden ||
-    transcriptPanel.scrollHeight - transcriptPanel.scrollTop - transcriptPanel.clientHeight < 48;
   if (!line) {
     const entry = transcriptRow(role);
     line = entry.line;
@@ -129,7 +144,7 @@ export function addTranscript(role, text, { lines, id, append = false, partial =
   if (!append && !partial) announcer.textContent = `${role === "user" ? "You" : BRAND}: ${text}`;
   line.after(...turnDetails(details, { live: true }));
   renderTranscriptState();
-  if (followTranscript) transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
+  if (followLatest) transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
   return line.parentElement;
 }
 
@@ -142,7 +157,7 @@ export function addFrameThumb(row, image, source) {
   thumb.src = image;
   thumb.alt = "What Sidekick saw";
   const caption = document.createElement("small");
-  caption.textContent = "Sent with this question";
+  caption.textContent = "Image for this question";
   frame.append(thumb, caption, shareButton(() => ({ image, source, kind: "look", prompt: row.querySelector("p")?.textContent.slice(0, 500) })));
   row.append(frame);
 }
@@ -179,7 +194,7 @@ export function renderCallView() {
   if (stage.hasAttribute("data-in-call") !== live) {
     stage.toggleAttribute("data-in-call", live);
   }
-  callSharing.hidden = !live;
+  callSharing.hidden = !live && canShareScreen;
   const screenshotMessage = currentCall?.screenshotMessage || "";
   if (screenshotStatus.textContent !== screenshotMessage) screenshotStatus.textContent = screenshotMessage;
 }
@@ -410,6 +425,11 @@ export function syncHistoryView() {
   } else if (wasOpen && !chat.hidden) {
     (desktop.matches ? message : openSidebar).focus();
   }
+  const routeHeader = !settingsPanel.hidden ? settingsPanel.querySelector("header")
+    : !library.hidden ? library.querySelector("header")
+    : session ? pastChat.querySelector("header") : document.body;
+  const chip = document.querySelector("#screen-chip");
+  if (chip.parentElement !== routeHeader) routeHeader.append(chip);
   renderHistory();
 }
 

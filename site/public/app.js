@@ -1,7 +1,7 @@
 import { access, gate, leaving, signOut } from "./auth.js";
 import { setupLibrary } from "./library.js";
 import { BRAND, demo } from "./shared.js";
-import { releaseCamera, stopScreen, showCameraMessage, updateCamera } from "./camera.js";
+import { releaseCamera, stopScreen, showCameraMessage, startCamera, updateCamera, cameraRequested, canShareScreen } from "./camera.js";
 import { activeConversation, chatMemory, closeConversation, connectChatMemory, connectStore, forgetDevice } from "./store.js";
 import {
   addTranscript, connectUi, renderHistory, renderMemories, renderTranscriptState, selectedSession, setSidebar, showChat,
@@ -88,7 +88,10 @@ connectUi({
 connectCall({ shareWithCall });
 const screenshotInput = document.querySelector("#screenshot-input");
 let screenshotCallSignal = null;
-screenshotInput.addEventListener("click", () => { screenshotCallSignal = currentCall?.abort.signal; });
+screenshotInput.addEventListener("click", () => {
+  if (!currentCall && !demo) void startCall();
+  screenshotCallSignal = currentCall?.abort.signal;
+});
 screenshotInput.addEventListener("change", () => {
   if (!screenshotCallSignal || screenshotCallSignal === currentCall?.abort.signal) {
     attachScreenshot(currentCall, screenshotInput.files[0]);
@@ -152,6 +155,10 @@ newChat.addEventListener("click", () => {
   if (!chat.hidden && pastChat.hidden) message.focus();
 });
 
+if (!canShareScreen) {
+  document.querySelector(".source-empty p.idle-title").textContent = "Call Sidekick, or share a screenshot to ask about what’s on screen.";
+  document.querySelector(".source-empty p.live-title").textContent = "Attach a screenshot or turn on your camera to ask about what you see.";
+}
 document.querySelector("#start-sidecar").addEventListener("click", () => {
   if (!demo && !currentCall) void startCall();
 });
@@ -168,6 +175,7 @@ previewToggle.addEventListener("click", () => {
 suggestions.querySelectorAll("button").forEach((button) => {
   button.addEventListener("click", () => {
     if (demo) return;
+    if (button.hasAttribute("data-camera") && !cameraRequested) startCamera();
     message.value = button.dataset.prompt;
     updateSendButton();
     message.focus();
@@ -192,7 +200,7 @@ const settings = document.querySelector("#settings");
 const settingsLink = document.querySelector("#settings-link");
 settingsLink.addEventListener("click", () => setSidebar(false));
 // Safari asks to close a floating video even for a same-page anchor navigation.
-for (const link of document.querySelectorAll('a[href="#settings"], #settings a[href="#chat"]')) {
+for (const link of document.querySelectorAll('a[href="#settings"], a[href="#chat"], a[href="#library"]')) {
   link.addEventListener("click", event => {
     if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
