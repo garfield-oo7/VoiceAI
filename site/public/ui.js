@@ -271,7 +271,14 @@ sourceTools.addEventListener("click", event => {
   if (sourceTools.hasAttribute("popover") && event.target.closest("button, input")) sourceTools.hidePopover();
 });
 
+let captionRow;
 export function renderCallView() {
+  const row = currentCall?.lines.get(currentCall.turn?.captionItemId)?.parentElement;
+  if (captionRow !== row) {
+    captionRow?.removeAttribute("data-response-caption");
+    row?.setAttribute("data-response-caption", "");
+    captionRow = row;
+  }
   const live = Boolean(currentCall);
   if (stage.hasAttribute("data-in-call") !== live) {
     stage.toggleAttribute("data-in-call", live);
