@@ -537,7 +537,8 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     await until(() => site.link === "live" && site.peer !== first && site.mic.ptt);
     pointer("pointerup");
     assert.equal(mic.enabled, false);
-    assert.match(element("#mic-status").textContent, /hold/i);
+    assert.equal(element("#mic-status").textContent, "Mic closed");
+    assert.equal(element("#talk-label").textContent, "Hold");
     assert.ok(gate.length && gate.every(enabled => !enabled), "no peer opened the mic during the switch");
     delayGrant = null;
     let now = performance.now();

@@ -161,6 +161,8 @@
   #talk-options button, #call, .console #stop-voice { font-size: .76rem; padding-inline: .5rem; }
   #call .mic-icon { display: none; }
   .source-row { gap: .25rem; }
+  .source-row:has(#source-name[data-ready="false"]) { flex-wrap: wrap; justify-content: center; padding: .45rem .65rem; }
+  #source-name[data-ready="false"] { flex-basis: 100%; overflow: visible; white-space: normal; overflow-wrap: anywhere; text-align: center; }
   .past-chat-header h1 { font-size: 1.25rem; }
 }
 @media (max-height: 620px) and (min-aspect-ratio: 6/5) {
