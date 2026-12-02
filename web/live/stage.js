@@ -30,7 +30,7 @@ export function connectStage(actions) {
     picker = { call: currentCall, share };
     // Safari keeps activation for its window picker if PiP starts on an already playing video.
     if (currentCall && videoPip?.ready && !videoPip.active() && isSafari) {
-      void videoPip.open().catch(() => {});
+      openFloatCard(currentCall);
     }
   });
   visualChanges.addEventListener("screengranted", ({ detail: share }) => {
@@ -49,16 +49,38 @@ export function pinSharedScreen(call, share) {
 const pinButton = document.querySelector("#pin-sidekick");
 const canPin = canPinSidekick(window);
 const floatButton = document.querySelector("#float-status");
+const floatRetry = document.querySelector("#retry-float");
+let refusedFloatCall;
 const videoPip = window.documentPictureInPicture ? null : createVideoPip(() => {
   const state = voiceState(currentCall);
   return { state, stateLabel: state === "speaking" ? "Speaking" : LABELS[state] || "Ready",
     mic: document.querySelector("#mic-status").textContent, source: document.querySelector("#capture-source").textContent,
     snapshot: currentCall?.questionVisual };
-}, () => { floatButton.hidden = !currentCall || videoPip.active(); });
+}, updateFloatButtons);
 let videoCall;
-floatButton.addEventListener("click", () => {
-  videoPip.open().catch(() => setStatus("Couldn't float the status card. Try Float status again.", "error"));
-});
+
+function updateFloatButtons() {
+  const available = videoPip && currentCall && !videoPip.active();
+  if (!available) refusedFloatCall = null;
+  const retry = available && refusedFloatCall === currentCall;
+  floatRetry.hidden = !retry;
+  floatButton.hidden = !available || Boolean(retry);
+}
+
+async function openFloatCard(call, manual = false) {
+  try {
+    await videoPip.open();
+  } catch {
+    if (call !== currentCall) return;
+    refusedFloatCall = call;
+    if (manual) setStatus("Couldn't float the status card. Try Float status again.", "error");
+  }
+  updateFloatButtons();
+}
+
+for (const button of [floatButton, floatRetry]) {
+  button.addEventListener("click", () => openFloatCard(currentCall, true));
+}
 let talkWindow = null;
 const pinned = createOrbPip(window.documentPictureInPicture, (win, signal) => {
   const view = mountOrbView(win, signal, {
@@ -129,18 +151,18 @@ function setLabel(button, label) {
 }
 
 const MIC_LABELS = { switching: "Mic closed · switching mode", open: "Mic open", hearing: "Mic open · hearing you",
-    muted: "Mic muted", paused: "Mic paused", "hold-to-talk": "Mic closed · hold to talk" };
+    muted: "Mic muted", paused: "Mic paused", "hold-to-talk": "Mic closed" };
 const VISUAL_LABELS = { pending: "Preparing snapshot…", sent: "Snapshot sent with your question", reused: "Screen unchanged",
     screenshot: "Attached screenshot sent with your question", unavailable: "No picture for this question" };
 
-function renderMic(call, tap) {
+function renderMic(call) {
   let stateOfMic = call && micStatus(call);
   if (stateOfMic === "open" && call.mic.held && meter?.hearing) stateOfMic = "hearing";
   for (const indicator of [document.querySelector("#mic-status"), pinned.view?.mic]) {
     if (!indicator) continue;
     indicator.hidden = false;
     indicator.dataset.state = stateOfMic || "";
-    const text = !call ? "Mic off" : stateOfMic === "paused" && call.mic.echoGuard ? "Mic paused while Sidekick speaks" : stateOfMic === "hold-to-talk" && tap ? "Mic closed · tap to talk" : MIC_LABELS[stateOfMic] || "";
+    const text = !call ? "Mic off" : stateOfMic === "paused" && call.mic.echoGuard ? "Mic paused while Sidekick speaks" : MIC_LABELS[stateOfMic] || "";
     if (indicator.textContent !== text) indicator.textContent = text;
   }
 }
@@ -226,7 +248,7 @@ export function render(call) {
   status.dataset.speaking = String(state === "speaking");
   retryButton.hidden = !(idle && notice.retry);
 
-  renderMic(call, tap);
+  renderMic(call);
   document.querySelector("#mic-settings").hidden = !call?.mic.echoGuard;
   renderCapture();
   renderVisual(call);
@@ -235,11 +257,11 @@ export function render(call) {
     try {
       videoPip.prepare();
       if (isSafari && camera?.source === "screen" && camera.track?.readyState === "live") {
-        void videoPip.open().catch(() => {});
+        openFloatCard(call);
       }
     } catch (error) { console.warn("Could not prepare floating status.", error); }
   }
-  floatButton.hidden = !videoPip || !call || videoPip.active();
+  updateFloatButtons();
   const muted = Boolean(call?.mic.userMuted);
   callButton.dataset.hold = String(ptt);
   callButton.classList.toggle("live", Boolean(call) && !muted);
@@ -358,7 +380,7 @@ export function startLevels() {
     const hearing = Boolean(currentCall?.mic.held && now - meter.micAt < 300);
     if (meter.hearing !== hearing) {
       meter.hearing = hearing;
-      renderMic(currentCall, voiceShortcuts.mode === "tap");
+      renderMic(currentCall);
     }
     // -60 dB (silence) to -10 dB (loud speech) maps to 0 to 1; it rises at once and falls over a few frames.
     const level = Math.min(1, Math.max(0, (20 * Math.log10(loudest || 1e-9) + 60) / 50));
