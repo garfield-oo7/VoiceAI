@@ -812,6 +812,7 @@ function handleEvent(call, event) {
       break;
     }
     case EVENT.assistantDelta:
+      if (call.response && event.response_id === call.response.id) call.response.turn.captionItemId = event.item_id;
       addTranscript("assistant", event.delta, { lines: call.lines, id: event.item_id, append: true });
       speechFor(call, event.response_id).id = event.item_id;
       renderSpeech(call);
@@ -819,7 +820,10 @@ function handleEvent(call, event) {
     case EVENT.assistantDone: {
       const turn = call.response?.id === event.response_id ? call.response.turn : null;
       const sources = turn?.sources;
-      if (turn) turn.sources = null;
+      if (turn) {
+        turn.sources = null;
+        turn.captionItemId = event.item_id;
+      }
       addTranscript("assistant", event.transcript, { lines: call.lines, id: event.item_id, sources });
       // The final text is a new node: place the marks (and a cut made earlier) on it before reading what was heard.
       renderSpeech(call);

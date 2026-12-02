@@ -76,7 +76,8 @@
 .stage[data-in-call] .welcome .first-question { display: block; color: var(--muted); font-size: clamp(1.25rem, 3vw, 2rem); letter-spacing: -.04em; }
 .transcript-panel { flex: 0 1 auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 #transcript, .stage[data-in-call] #transcript { width: 100%; margin: 0; padding: .55rem .3rem; }
-.stage:not([data-transcript]) #transcript > li:not(:last-child) { display: none; }
+.stage:not([data-transcript]) #transcript:has(> [data-response-caption]) > li:not([data-response-caption]),
+.stage:not([data-transcript]) #transcript:not(:has(> [data-response-caption])) > li:not(:last-child) { display: none; }
 .stage:not([data-transcript]) #transcript > li { justify-self: stretch; max-width: 100%; border: 0; padding: 0; background: transparent; text-align: center; }
 .stage:not([data-transcript]) #transcript > li > p { font-size: clamp(1.75rem, 3vw, 3rem); line-height: 1.16; letter-spacing: -.045em; text-wrap: pretty; }
 .stage:not([data-transcript]) #transcript > li > .turn-frame { display: none; }

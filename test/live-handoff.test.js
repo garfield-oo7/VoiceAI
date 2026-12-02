@@ -428,6 +428,32 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
       assert.equal(transport.currentCall, active);
     });
   }
+  await t.test("late PTT transcript keeps the speaking answer in the compact caption", async t => {
+    const [handsFree, ptt] = element("#talk-options").children;
+    ptt.dispatchEvent(new Event("click"));
+    t.after(() => { call.stopCall(); handsFree.dispatchEvent(new Event("click")); });
+    await call.startCall();
+    const active = transport.currentCall;
+    const { EVENT } = transport;
+    const emit = event => active.peer.event(event);
+    assert.ok(call.beginTalking());
+    active.mic.heldAt -= 400;
+    call.endTalking(true);
+    emit({ type: EVENT.committed, item_id: "late-question" });
+    emit({ type: EVENT.responseCreated, response: { id: "spoken-answer" } });
+    emit({ type: EVENT.playbackStarted, response_id: "spoken-answer" });
+    const words = delta => emit({ type: EVENT.assistantDelta, response_id: "spoken-answer", item_id: "answer-line", delta });
+    words("Start at");
+    emit({ type: EVENT.userDone, item_id: "late-question", transcript: "What time?" });
+    words(" nine.");
+    const rows = element("#transcript").children;
+    const compact = () => rows.find(row => row.hasAttribute("data-response-caption")) ?? rows.at(-1);
+    assert.equal(compact().children[1].textContent, "Start at nine.");
+    emit({ type: EVENT.responseDone, response: { id: "spoken-answer", status: "completed", output: [] } });
+    assert.equal(compact().children[1].textContent, "Start at nine.");
+    assert.ok(call.beginTalking());
+    assert.equal(rows.some(row => row.hasAttribute("data-response-caption")), false);
+  });
   await t.test("Stop reply interrupts push to talk without hanging up", async t => {
     const [handsFree, ptt] = element("#talk-options").children;
     t.after(() => { call.stopCall(); handsFree.dispatchEvent(new Event("click")); });
