@@ -5,7 +5,7 @@ import { camera, captureStatus, stopCapture, visualChanges } from "../camera.js"
 import { demo } from "../shared.js";
 import { micStatus } from "./microphone.js";
 import { attachTalkMode, cuesEnabled, voiceShortcuts } from "../settings.js";
-import { renderCallView } from "../ui.js";
+import { renderCallView, renderLastImage } from "../ui.js";
 import { audioUnlock, currentCall, playSpeaker } from "./transport.js";
 
 const status = document.querySelector("#status");
@@ -159,7 +159,7 @@ function renderCapture() {
     document.querySelector("#preview-pop").hidden = true;
   }
   const sourceName = document.querySelector("#source-name");
-  const summary = name || reason || (demo ? "Sample camera preview" : "Starting capture…");
+  const summary = name && camera?.source !== "screen" ? "Camera · " + name : name || reason || (demo ? "Sample camera preview" : "Starting capture…");
   if (sourceName.textContent !== summary) sourceName.textContent = summary;
   sourceName.title = summary;
   sourceName.dataset.ready = String(Boolean(name));
@@ -189,7 +189,7 @@ function renderCapture() {
 
 function renderVisual(call) {
   const visual = call?.questionVisual;
-  document.querySelector("#last-image").hidden = !visual?.image;
+  renderLastImage();
   const waiting = Boolean(call && !visual && captureStatus().name);
   for (const panel of [document.querySelector("#question-visual"), pinned.view?.visual]) {
     if (!panel) continue;

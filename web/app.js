@@ -182,14 +182,6 @@ typeToggle.addEventListener("click", () => {
   typeToggle.textContent = composer.hidden ? "Type instead" : "Close keyboard";
   if (!composer.hidden) message.focus();
 });
-document.querySelector("#last-image").addEventListener("click", () => {
-  const image = currentCall?.questionVisual?.image;
-  if (!image) return;
-  const dialog = document.querySelector("#frame-viewer");
-  dialog.querySelector("img").src = image;
-  dialog.showModal();
-});
-
 if (hidden.has("library")) {
   if (location.hash === "#library") history.replaceState(null, "", "#chat");
 } else {

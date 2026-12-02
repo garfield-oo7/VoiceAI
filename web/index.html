@@ -128,12 +128,13 @@
             <div class="reader">
               <section class="welcome" id="welcome" aria-labelledby="welcome-title">
                 <h2 id="welcome-title">What’s on your mind?</h2>
+                <p class="first-question">Ask your first question.</p>
                 <p id="suggestions">Talk it through, type a question, or share what you see.</p>
               </section>
-            <section class="transcript-panel" id="transcript-panel" aria-label="Conversation" tabindex="0" hidden>
-              <ol id="transcript" role="log" aria-label="Messages" aria-live="off"></ol>
-            </section>
-            <button id="latest" type="button" hidden>↓ Latest</button>
+              <section class="transcript-panel" id="transcript-panel" aria-label="Conversation" tabindex="0" hidden>
+                <ol id="transcript" role="log" aria-label="Messages" aria-live="off"></ol>
+              </section>
+              <button id="latest" type="button" hidden>↓ Latest</button>
             </div>
           </div>
           <div class="console">
@@ -141,15 +142,16 @@
               <button id="transcript-toggle" type="button" aria-controls="transcript-panel" aria-expanded="false" hidden>Transcript</button>
               <button id="last-image" type="button" aria-haspopup="dialog" hidden>Last sent image</button>
               <button id="type-toggle" type="button" aria-expanded="false" aria-controls="composer">Type instead</button>
-            <div class="context-tools">
-              <button id="share-screen" type="button" hidden><span class="window-icon" aria-hidden="true"></span>Share screen</button>
-              <button id="camera-toggle" type="button" aria-label="Turn on camera" aria-pressed="false"><span class="camera-glyph" aria-hidden="true"></span>Camera</button>
-              <div class="call-sharing" id="call-sharing" hidden><label class="screenshot-picker">Screenshot<input class="visually-hidden" id="screenshot-input" type="file" accept="image/*"></label></div>
-              <span id="screenshot-status" role="status"></span>
-              <button id="pin-sidekick" type="button" aria-label="Pin Sidekick" hidden>Float call</button>
-              <button id="float-status" type="button" aria-label="Float status" hidden>Float call</button>
+              <button id="more-tools" type="button" popovertarget="source-tools" hidden>More</button>
+              <div class="context-tools" id="source-tools">
+                <button id="share-screen" type="button" hidden><span class="window-icon" aria-hidden="true"></span>Share screen</button>
+                <button id="camera-toggle" type="button" aria-label="Turn on camera" aria-pressed="false"><span class="camera-glyph" aria-hidden="true"></span>Camera</button>
+                <div class="call-sharing" id="call-sharing" hidden><label class="screenshot-picker">Screenshot<input class="visually-hidden" id="screenshot-input" type="file" accept="image/*"></label></div>
+                <button id="pin-sidekick" type="button" aria-label="Pin Sidekick" hidden>Float call</button>
+                <button id="float-status" type="button" aria-label="Float status" hidden>Float call</button>
+              </div>
             </div>
-            </div>
+            <span id="screenshot-status" role="status"></span>
             <div class="question-visual" id="question-visual" hidden><img alt=""><span role="status"></span></div>
             <span class="visually-hidden" id="capture-hint" hidden>Snapshots go with each question</span>
             <p class="status" id="text-status" data-state="idle" role="status"></p>
@@ -164,8 +166,8 @@
             </form>
             <div class="call-dock">
               <div class="voice-tiers" id="talk-options" role="group" aria-label="Microphone mode"></div>
-                <button class="icon mic" id="call" type="button" aria-label="Start voice" title="Start voice" aria-pressed="false"><span class="mic-icon" aria-hidden="true"></span><span id="talk-label">Call Sidekick</span></button>
-            <button class="end-call" id="stop-voice" type="button" aria-label="End voice" hidden>End call</button>
+              <button class="icon mic" id="call" type="button" aria-label="Start voice" title="Start voice" aria-pressed="false"><span class="mic-icon" aria-hidden="true"></span><span id="talk-label">Call Sidekick</span></button>
+              <button class="end-call" id="stop-voice" type="button" aria-label="End voice" hidden>End call</button>
             </div>
           </div>
         </section>

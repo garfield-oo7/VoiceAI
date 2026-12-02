@@ -16,7 +16,6 @@ const chat = document.querySelector("#chat");
 const settingsPanel = document.querySelector("#settings");
 const settingsMenu = document.querySelector("#settings-menu");
 const library = document.querySelector("#library");
-const message = document.querySelector("#message");
 const cameraScreen = document.querySelector("#camera-screen");
 const pastChat = document.querySelector("#past-chat");
 const pastChatMenu = document.querySelector("#past-chat-menu");
@@ -99,6 +98,7 @@ if (typeof ResizeObserver === "function") {
 export function renderTranscriptState() {
   transcriptPanel.hidden = !transcript.childElementCount;
   welcome.hidden = !transcriptPanel.hidden;
+  renderLastImage();
   transcriptToggle.hidden = transcriptPanel.hidden;
   if (transcriptPanel.hidden) {
     stage.removeAttribute("data-transcript");
@@ -182,6 +182,27 @@ export function addTranscript(role, text, { lines, id, append = false, partial =
   return line.parentElement;
 }
 
+const lastImage = document.querySelector("#last-image");
+function lastSentImage() {
+  if (currentCall?.questionVisual?.image) return currentCall.questionVisual.image;
+  const images = transcript.querySelectorAll(".inspect-frame img");
+  return images[images.length - 1]?.src;
+}
+export function renderLastImage() {
+  lastImage.hidden = !lastSentImage();
+  const label = currentCall?.questionVisual?.kind === "reused" ? "Last image · unchanged" : "Last sent image";
+  if (lastImage.textContent !== label) lastImage.textContent = label;
+}
+function inspectImage(image) {
+  const dialog = document.querySelector("#frame-viewer");
+  dialog.querySelector("img").src = image;
+  dialog.showModal();
+}
+lastImage.addEventListener("click", () => {
+  const image = lastSentImage();
+  if (image) inspectImage(image);
+});
+
 /** Show the image used for this turn. Share to Library publishes these same JPEG bytes. */
 export function addFrameThumb(row, image, source, kind = "sent") {
   if (!row || row.querySelector(".turn-frame")) return;
@@ -203,13 +224,10 @@ export function addFrameThumb(row, image, source, kind = "sent") {
   inspect.className = "inspect-frame";
   inspect.setAttribute("aria-label", "Enlarge image for this question");
   inspect.append(thumb);
-  inspect.addEventListener("click", () => {
-    const dialog = document.querySelector("#frame-viewer");
-    dialog.querySelector("img").src = image;
-    dialog.showModal();
-  });
+  inspect.addEventListener("click", () => inspectImage(image));
   frame.append(inspect, caption, shareButton(() => ({ image, source, kind: "look", prompt: row.querySelector("p")?.textContent.slice(0, 500) })));
   row.append(frame);
+  renderLastImage();
 }
 
 /** A Share to Library button; `entry()` gives the Library upload when it is pressed. */
@@ -239,10 +257,25 @@ export function removeLiveRow(lines, id) {
   renderTranscriptState();
 }
 
+const smallConsole = matchMedia("(max-width: 640px), (max-height: 530px)");
+const moreTools = document.querySelector("#more-tools");
+const sourceTools = document.querySelector("#source-tools");
+function fitSourceTools() {
+  const compact = Boolean(currentCall && smallConsole.matches && "showPopover" in sourceTools);
+  if (compact === sourceTools.hasAttribute("popover")) return;
+  sourceTools.toggleAttribute("popover", compact);
+  moreTools.hidden = !compact;
+}
+smallConsole.addEventListener("change", fitSourceTools);
+sourceTools.addEventListener("click", event => {
+  if (sourceTools.hasAttribute("popover") && event.target.closest("button, input")) sourceTools.hidePopover();
+});
+
 export function renderCallView() {
   const live = Boolean(currentCall);
   if (stage.hasAttribute("data-in-call") !== live) {
     stage.toggleAttribute("data-in-call", live);
+    fitSourceTools();
   }
   callSharing.hidden = !live && canShareScreen;
   const screenshotMessage = currentCall?.screenshotMessage || "";

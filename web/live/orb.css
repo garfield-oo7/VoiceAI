@@ -60,6 +60,8 @@
 .pinned .call-status { color: var(--secondary); font-size: 12px; }
 .pinned [data-voice-state="speaking"] .call-status { color: var(--accent); }
 .pinned .voice-orb { background: var(--accent); border: 0; box-shadow: none; width: 42px; height: 42px; padding: 0; touch-action: none; cursor: pointer; }
+.pinned .voice-orb .wave { display: contents; }
+.pinned .voice-orb #orb-label { display: none; }
 .pinned .voice-orb i { background: var(--on-accent); }
 .pinned [data-voice-state="muted"] .voice-orb { filter: grayscale(.9); }
 .pinned button, .pinned textarea { font: inherit; color: inherit; }

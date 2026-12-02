@@ -389,31 +389,6 @@ h1, h2, h3, p { margin: 0; }
   text-align: center;
 }
 .welcome h2 { font-size: clamp(1.55rem, 3.5vw, 2.15rem); font-weight: 620; letter-spacing: -.035em; }
-/* The orb heads the welcome while it shows, then stays above the conversation, smaller, for the whole call. */
-.stage:has(> .welcome:not([hidden])) > .voice-orb { margin-top: auto; }
-.stage:has(> .welcome:not([hidden])) > .welcome { flex: 0 1 auto; margin-bottom: auto; padding-top: .9rem; }
-.stage:has(> .welcome[hidden]) > .voice-orb { width: clamp(3rem, 9dvh, 4.5rem); margin-block: .6rem .2rem; }
-[data-voice-state="idle"] .stage:has(> .welcome[hidden]) > .voice-orb { display: none; }
-
-/* Leave room beneath the orb to read and scroll the live conversation. */
-.stage[data-in-call]:has(> .welcome[hidden]) > .voice-orb { width: clamp(4.5rem, 13dvh, 7rem); margin: .4rem 0; }
-/* With the camera preview open the orb gives the captions its room. */
-.camera-panel:not([hidden]) ~ .stage[data-in-call]:has(> .welcome[hidden]) > .voice-orb { width: clamp(3.5rem, 11dvh, 6rem); }
-/* On a short screen the captions keep the room: the orb stays small (camera open or not, so this rule must outrank the
-   camera rule above). */
-@media (max-height: 600px) {
-  .stage[data-in-call]:has(> .welcome[hidden]) > .voice-orb,
-  .camera-panel:not([hidden]) ~ .stage[data-in-call]:has(> .welcome[hidden]) > .voice-orb { width: clamp(2.5rem, 10dvh, 3.5rem); margin: auto 0 .25rem; }
-}
-/* On short landscape screens the orb sits beside the latest caption while the camera preview is open. */
-@media (max-height: 450px) {
-  .stage[data-in-call] { position: relative; }
-  .camera-panel:not([hidden]) ~ .stage[data-in-call]:has(> .welcome[hidden]) > .voice-orb { position: absolute; top: .2rem; right: max(1rem, env(safe-area-inset-right)); width: 2.25rem; margin: 0; }
-  .camera-panel:not([hidden]) ~ .stage[data-in-call] #transcript > li > p { font-size: 1rem; }
-  .camera-panel:not([hidden]) ~ .stage[data-in-call] .transcript-panel { flex: 1 1 auto; padding-right: 4rem; }
-  .camera-panel:has(~ .stage[data-in-call]) { margin-block: .15rem .25rem; padding: .4rem; }
-  .camera-panel:has(~ .stage[data-in-call]) .viewfinder { min-height: 3.5rem; height: 3.5rem; }
-}
 .stage[data-in-call] #transcript { gap: .9rem; padding-bottom: .5rem; }
 .stage[data-in-call] #transcript > li > p { font-size: 1.12rem; }
 #transcript li[data-live] p { color: var(--muted); }
