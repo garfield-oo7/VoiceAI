@@ -140,7 +140,7 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage() });
   Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: storage() });
   let toggle;
-  element("#cues").before = label => { toggle = label.children[0]; };
+  element(".voice-settings").after = label => { toggle = label.children[0]; };
   let principal = "owner";
   let delayGrant;
   const offers = [];
@@ -557,7 +557,7 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   const siteSettings = await import("../site/public/settings.js");
   await siteAuth.gate();
   const inserted = [];
-  element("#cues").before = label => inserted.push(label);
+  element(".voice-settings").after = label => inserted.push(label);
   siteSettings.connectSettings({ changed() {} });
   assert.equal(siteSettings.voiceShortcuts.mode, "hold");
   assert.equal(siteSettings.voiceShortcuts.talk.code, "KeyK");
