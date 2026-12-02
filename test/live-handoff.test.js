@@ -24,6 +24,7 @@ class Element extends EventTarget {
   replaceWith(fresh) { elements.set("#phone-camera", fresh); }
   set src(value) { this.setAttribute("src", value); }
   get src() { return this.getAttribute("src"); }
+  focus() { this.ownerDocument.activeElement = this; }
   closest() { return this; }
   setPointerCapture() {}
   contains(element) { return element === this; }
@@ -101,7 +102,15 @@ async function until(condition) {
 
 test("camera switch drains Live, queues typing, silently replays both ways and preserves mute", async t => {
   globalThis.location = new URL("http://localhost/");
-  globalThis.window = Object.assign(new EventTarget(), { RTCPeerConnection: Peer, requestAnimationFrame: () => 1, cancelAnimationFrame() {} });
+  let pipRequests = 0;
+  globalThis.window = Object.assign(new EventTarget(), {
+    RTCPeerConnection: Peer, requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+    navigator: { userAgent: "Firefox/151.0" },
+    documentPictureInPicture: { async requestWindow() {
+      pipRequests++;
+      throw new Error("Pin permission denied");
+    } },
+  });
   globalThis.document = Object.assign(new Element(), { defaultView: window, title: "Sidekick",
     createElement: () => new Element(), visibilityState: "hidden" });
   globalThis.matchMedia = () => new Element();
@@ -169,6 +178,10 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   store.connectStore({ kind: "guest", renderMemories() {}, renderHistory() {} });
   call.connectCall({ shareWithCall() {} });
   settings.connectSettings({ changed: call.applySettings });
+  window.document = document;
+  document.closest = () => null;
+  const stage = await import("../web/live/stage.js");
+  stage.connectStage(call);
   assert.equal(settings.voiceShortcuts.mode, "tap");
   t.after(() => call.stopCall());
   assert.equal(settings.selectedOptions().model, "gpt-realtime-2.1");
@@ -259,6 +272,9 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     element('input[name="camera"]:checked').value = "screen";
     camera.startCamera();
     await until(() => element("#screen-status").textContent.includes("First window"));
+    const [handsFree, ptt] = element("#talk-options").children;
+    ptt.dispatchEvent(new Event("click"));
+    t.after(() => handsFree.dispatchEvent(new Event("click")));
     assert.equal(globalThis.ImageCapture, undefined);
     await call.startCall();
     const active = transport.currentCall;
@@ -295,9 +311,56 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     frame("SECOND");
     await ask();
     assert.equal(image(), "data:image/jpeg;base64,SECOND");
+    await t.test("a cancelled push-to-talk hold keeps the last sent snapshot", () => {
+      assert.ok(call.beginTalking());
+      call.endTalking(false);
+      assert.equal(image(), "data:image/jpeg;base64,SECOND");
+      assert.equal(panel.hidden, false);
+    });
+    await t.test("a source switch during capture labels the question and discards the old image", async () => {
+      const events = ask();
+      track.label = "Third window";
+      track.dispatchEvent(new Event("capturehandlechange"));
+      assert.ok(!(await events).some(e => e.item?.content[0]?.type === "input_image"));
+      assert.equal(image(), undefined);
+      assert.equal(caption(), "No picture for this question");
+      assert.equal(panel.hidden, false);
+    });
     camera.stopScreen();
     assert.ok(panel.hidden);
     assert.equal(image(), undefined);
+  });
+  await t.test("Start voice requests the orb once for an existing share in the click handler", async t => {
+    t.after(() => call.stopCall());
+    const share = async label => {
+      const capture = stream(true);
+      capture.getVideoTracks()[0].label = label;
+      navigator.mediaDevices.getDisplayMedia = async () => capture;
+      element('input[name="camera"]:checked').value = "screen";
+      camera.startCamera();
+      await until(() => element("#screen-status").textContent.includes(label));
+    };
+    const before = pipRequests;
+    await call.startCall();
+    await share("Share during call");
+    assert.equal(pipRequests, before + 1);
+    call.stopCall();
+    await share("Share before call");
+    assert.equal(pipRequests, before + 1);
+    element("#call").dispatchEvent(new Event("click"));
+    assert.equal(pipRequests, before + 2);
+    await until(() => transport.currentCall?.link === "live");
+    assert.equal(pipRequests, before + 2);
+    assert.equal(element("#pin-sidekick").hidden, false);
+  });
+  await t.test("pointer mode selection focuses the talk control and keyboard selection keeps focus", () => {
+    const [handsFree, ptt] = element("#talk-options").children;
+    ptt.focus();
+    ptt.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+    assert.ok(document.activeElement === element("#call"), "pointer selection should focus the stage talk control");
+    handsFree.focus();
+    handsFree.dispatchEvent(Object.assign(new Event("click"), { detail: 0 }));
+    assert.ok(document.activeElement === handsFree, "keyboard selection should keep focus on the mode button");
   });
   // Same synced frontend, same browser storage, authenticated as a Site visitor.
   principal = "visitor";
@@ -305,10 +368,6 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   await t.test("Site holds the pointer and keyboard with Tap saved, and gates rapid mode changes", async t => {
     t.after(() => { delayGrant?.resolve(); delayGrant = null; call.stopCall(); });
     settings.connectSettings({ changed: call.applySettings });
-    window.document = document;
-    document.closest = () => null;
-    const stage = await import("../web/live/stage.js");
-    stage.connectStage(call);
     const [handsFree, ptt] = element("#talk-options").children;
     const select = button => button.dispatchEvent(new Event("click"));
     select(ptt);
