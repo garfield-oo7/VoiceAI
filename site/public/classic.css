@@ -176,3 +176,5 @@
   .context-tools { grid-area: tools; padding: 0; justify-content: flex-end; }
   .composer { grid-area: input; }
 }
+
+#retry-float { flex: none; padding: .4rem .75rem; border: 0; border-radius: 1rem; background: var(--mint); color: var(--send-ink); font-weight: 650; }
