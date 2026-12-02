@@ -1,6 +1,7 @@
+import { createVideoPip } from "./video-pip.js";
 import { canPinSidekick, createOrbPip, mountOrbView } from "./orb-pip.js";
 import { ariaKey, bindVoiceKeys, keyLabel } from "./shortcuts.js";
-import { camera, visualChanges } from "../camera.js";
+import { camera, captureStatus, stopCapture, visualChanges } from "../camera.js";
 import { micStatus } from "./microphone.js";
 import { attachTalkMode, cuesEnabled, voiceShortcuts } from "../settings.js";
 import { renderCallView } from "../ui.js";
@@ -18,6 +19,7 @@ const hooks = {};
 export function connectStage(actions) {
   Object.assign(hooks, actions);
   attachVoiceKeys(window);
+  for (const type of ["status", "sourcechange"]) visualChanges.addEventListener(type, () => renderCapture());
   let picker;
   visualChanges.addEventListener("screenpicker", ({ detail: share }) => { picker = { call: currentCall, share }; });
   visualChanges.addEventListener("screengranted", ({ detail: share }) => {
@@ -35,12 +37,23 @@ export function pinSharedScreen(call, share) {
 
 const pinButton = document.querySelector("#pin-sidekick");
 const canPin = canPinSidekick(window);
+const floatButton = document.querySelector("#float-status");
+const videoPip = window.documentPictureInPicture ? null : createVideoPip(() => ({
+  state: LABELS[voiceState(currentCall)] || "Ready",
+  mic: document.querySelector("#mic-status").textContent,
+  source: document.querySelector("#capture-source").textContent,
+  snapshot: currentCall?.questionVisual,
+}), () => { floatButton.hidden = !currentCall || videoPip.active(); });
+let videoCall;
+floatButton.addEventListener("click", () => {
+  videoPip.open().catch(() => setStatus("Couldn't float the status card. Try Float status again.", "error"));
+});
 let talkWindow = null;
 const pinned = createOrbPip(window.documentPictureInPicture, (win, signal) => {
   const view = mountOrbView(win, signal, {
     attachVoiceKeys, attachOrb, attachTalkMode, attachComposer: hooks.attachPinnedComposer,
     toggleMute: () => hooks.setMuted(!currentCall.mic.userMuted),
-    end: () => hooks.stopCall(), stopScreen: hooks.stopScreen,
+    end: () => hooks.stopCall(), stopScreen: stopCapture,
   });
   moveMeter(win);
   signal.addEventListener("abort", () => {
@@ -65,6 +78,8 @@ pinButton.addEventListener("click", async () => {
 
 export function closePinnedOrb() {
   pinned.close();
+  videoPip?.close();
+  videoCall = null;
 }
 
 const LABELS = {
@@ -86,8 +101,8 @@ export function voiceState(call) {
   if (call.link !== "live") return call.link;
   const { turn, mic } = call;
   if (call.live?.state) return call.live.state;
+  if (call.output?.playing && !call.output.cleared) return "speaking";
   if (call.heard || mic.held) return "hearing";
-  if (call.output?.playing) return "speaking";
   if (turn?.phase === "searching") return "searching";
   if (turn?.phase === "settling" || turn?.phase === "thinking") return "thinking";
   if (mic.userMuted) return "muted";
@@ -109,10 +124,29 @@ function renderMic(call, tap) {
   if (stateOfMic === "open" && call.mic.held && meter?.hearing) stateOfMic = "hearing";
   for (const indicator of [document.querySelector("#mic-status"), pinned.view?.mic]) {
     if (!indicator) continue;
-    indicator.hidden = !call;
+    indicator.hidden = false;
     indicator.dataset.state = stateOfMic || "";
-    const text = stateOfMic === "hold-to-talk" && tap ? "Mic closed · tap to talk" : MIC_LABELS[stateOfMic] || "";
+    const text = !call ? "Mic off" : stateOfMic === "paused" && call.mic.echoGuard ? "Mic paused while Sidekick speaks" : stateOfMic === "hold-to-talk" && tap ? "Mic closed · tap to talk" : MIC_LABELS[stateOfMic] || "";
     if (indicator.textContent !== text) indicator.textContent = text;
+  }
+}
+
+function renderCapture() {
+  const { name, reason } = captureStatus();
+  const label = name ? "Sidekick is looking at: " + name : ["Sidekick can't see anything", reason].filter(Boolean).join(" · ");
+  const source = document.querySelector("#capture-source");
+  if (source.textContent !== label) source.textContent = label;
+  document.querySelector("#capture-hint").hidden = !name;
+  const stop = document.querySelector("#stop-capture");
+  stop.hidden = !camera?.source;
+  stop.textContent = camera?.source === "screen" ? "Stop sharing" : "Turn off camera";
+  videoPip?.draw();
+  const sharing = pinned.view?.sharing;
+  if (sharing) {
+    const text = sharing.querySelector("span");
+    if (text.textContent !== label) text.textContent = label;
+    sharing.querySelector("button").hidden = stop.hidden;
+    sharing.querySelector("button").textContent = stop.textContent;
   }
 }
 
@@ -171,7 +205,14 @@ export function render(call) {
   retryButton.hidden = !(idle && notice.retry);
 
   renderMic(call, tap);
+  document.querySelector("#mic-settings").hidden = !call?.mic.echoGuard;
+  renderCapture();
   renderVisual(call);
+  if (videoPip && call && call !== videoCall) {
+    videoCall = call;
+    videoPip.prepare();
+  }
+  floatButton.hidden = !videoPip || !call || videoPip.active();
   const muted = Boolean(call?.mic.userMuted);
   callButton.dataset.hold = String(ptt);
   callButton.classList.toggle("live", Boolean(call) && !muted);
@@ -389,7 +430,12 @@ function attachTalkButton(button, handsFreeAction, signal) {
   let held = null;
   let pointerGesture;
   button.addEventListener("click", event => {
-    if (currentCall?.mic.switching || (event.detail && pointerGesture !== currentCall?.mic.gesture)) return;
+    if (event.detail && (pointerGesture?.call !== currentCall || pointerGesture?.generation !== currentCall?.mic.gesture ||
+        pointerGesture?.switching !== currentCall?.mic.switching)) return;
+    if (currentCall?.mic.switching) {
+      if (!currentCall.mic.ptt && button !== callButton) handsFreeAction();
+      return;
+    }
     if (!currentCall) void hooks.startCall();
     else if (currentCall.mic.ptt && currentCall.mic.userMuted) hooks.setMuted(false);
     else if (!currentCall.mic.ptt) handsFreeAction();
@@ -399,7 +445,7 @@ function attachTalkButton(button, handsFreeAction, signal) {
     }
   }, { signal });
   button.addEventListener("pointerdown", event => {
-    pointerGesture = currentCall?.mic.switching ? null : currentCall?.mic.gesture;
+    pointerGesture = { call: currentCall, generation: currentCall?.mic.gesture, switching: currentCall?.mic.switching };
     if (voiceShortcuts.mode !== "hold" || event.button !== 0 || !event.isPrimary || !beginTalkingIn(win)) return;
     held = { id: event.pointerId, turn: currentCall.turn };
     button.setPointerCapture(event.pointerId);
@@ -408,7 +454,7 @@ function attachTalkButton(button, handsFreeAction, signal) {
     if (held?.id !== event.pointerId) return;
     const { turn } = held;
     held = null;
-    if (pointerGesture === currentCall?.mic.gesture && currentCall?.turn === turn) hooks.endTalking(send);
+    if (pointerGesture?.generation === currentCall?.mic.gesture && currentCall?.turn === turn) hooks.endTalking(send);
   }
   button.addEventListener("pointerup", event => {
     const hit = button.ownerDocument.elementFromPoint(event.clientX, event.clientY);

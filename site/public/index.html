@@ -42,6 +42,7 @@
       </div>
       <button class="new-chat" id="new-chat" type="button"><span aria-hidden="true">+</span> New chat</button>
       <a class="library-link" id="library-link" href="#library"><span class="picture-icon" aria-hidden="true"></span> Library</a>
+      <a class="library-link" id="settings-link" href="#settings"><span aria-hidden="true">⚙</span> Settings</a>
       <a class="create-link" href="create/"><span aria-hidden="true">✦</span> Create</a>
       <section class="history" aria-labelledby="history-title">
         <h2 id="history-title">History</h2>
@@ -54,12 +55,6 @@
         <ul id="memories" aria-label="Saved memories"></ul>
       </section>
       <div class="preferences">
-        <div class="sound-output" id="sound-output" hidden>
-          <label class="voice-label" for="sound-picker">Sound output</label>
-          <select class="sound-picker" id="sound-picker">
-            <option value="">System default</option>
-          </select>
-        </div>
         <button class="sign-out" id="sign-out" type="button" hidden>Sign out</button>
         <fieldset class="theme">
           <legend class="visually-hidden">Theme</legend>
@@ -123,9 +118,16 @@
 
           <div class="compose">
             <div class="question-visual" id="question-visual" hidden><img alt="Snapshot sent with your question"><span role="status"></span></div>
+            <div class="capture-status">
+              <span id="capture-source" role="status">Sidekick can't see anything</span>
+              <span id="capture-hint" hidden>Snapshots go with each question</span>
+              <button id="float-status" type="button" hidden>Float status</button>
+              <button id="stop-capture" type="button" hidden>Stop sharing</button>
+            </div>
             <div class="talk-controls">
               <div class="voice-tiers" id="talk-options" role="group" aria-label="Microphone mode"></div>
-              <span id="mic-status" role="status" hidden></span>
+              <span id="mic-status" role="status">Mic off</span>
+              <a href="#settings" id="mic-settings" hidden>Settings</a>
             </div>
             <div class="compose-status">
               <p class="status" id="status" data-state="idle" role="status"></p>
@@ -166,20 +168,6 @@
                         <div class="voice-tiers" id="pace-options" role="group" aria-labelledby="pace-label"></div>
                       </div>
                     </div>
-                    <div class="shortcut-settings">
-                      <span id="talk-key-label">Push-to-talk key</span>
-                      <button id="talk-key" type="button" aria-labelledby="talk-key-label talk-key"></button>
-                      <button id="talk-key-reset" type="button" aria-label="Reset push-to-talk key to Space">Reset</button>
-                      <span id="mute-key-label">Mute key</span>
-                      <button id="mute-key" type="button" aria-labelledby="mute-key-label mute-key"></button>
-                      <button id="mute-key-reset" type="button" aria-label="Reset mute key to M">Reset</button>
-                      <span id="gesture-label" hidden>Hold or tap</span>
-                      <div class="voice-tiers" id="gesture-options" role="group" aria-labelledby="gesture-label" hidden>
-                        <button type="button" value="hold">Hold</button>
-                        <button type="button" value="tap">Tap</button>
-                      </div>
-                    </div>
-                    <label class="interrupt-setting"><input id="allow-interrupt" type="checkbox"> Let me interrupt (use earphones)</label>
                     <label class="interrupt-setting"><input id="cues" type="checkbox"> Sounds and vibration</label>
                   </div>
                 </div>
@@ -210,6 +198,42 @@
       </section>
       <audio id="speaker" preload="auto" src="silence.wav"></audio>
       <p class="visually-hidden" id="announcer" role="status"></p>
+    </main>
+    <main class="library" id="settings" aria-labelledby="settings-title" hidden>
+      <header class="library-header">
+        <div class="library-heading">
+          <button class="icon library-menu" id="settings-menu" type="button" aria-label="Open sidebar" aria-controls="sidebar" aria-expanded="false"><span class="menu-icon" aria-hidden="true"></span></button>
+          <h1 id="settings-title" tabindex="-1">Settings</h1>
+          <a class="library-chat" href="#chat">Back to chat</a>
+        </div>
+      </header>
+      <div class="library-scroll">
+        <section class="audio-settings" aria-labelledby="mic-heading">
+          <h2 id="mic-heading">Microphone</h2>
+          <div class="voice-tiers" id="settings-talk-mode" role="group" aria-label="Microphone mode"></div>
+          <div class="shortcut-settings">
+            <span id="talk-key-label">Push-to-talk key</span>
+            <button id="talk-key" type="button" aria-labelledby="talk-key-label talk-key"></button>
+            <button id="talk-key-reset" type="button" aria-label="Reset push-to-talk key to Space">Reset</button>
+            <span id="mute-key-label">Mute key</span>
+            <button id="mute-key" type="button" aria-labelledby="mute-key-label mute-key"></button>
+            <button id="mute-key-reset" type="button" aria-label="Reset mute key to M">Reset</button>
+            <span id="gesture-label" hidden>Hold or tap</span>
+            <div class="voice-tiers" id="gesture-options" role="group" aria-labelledby="gesture-label" hidden>
+              <button type="button" value="hold">Hold</button>
+              <button type="button" value="tap">Tap</button>
+            </div>
+          </div>
+          <label class="interrupt-setting"><input id="allow-interrupt" aria-describedby="interrupt-help" type="checkbox"> Let me interrupt</label>
+          <p id="interrupt-help">With this off, your mic pauses while Sidekick speaks. Use earphones to talk over a reply.</p>
+          <div class="sound-output" id="sound-output" hidden>
+            <label class="voice-label" for="sound-picker">Sound output</label>
+            <select class="sound-picker" id="sound-picker">
+              <option value="">System default</option>
+            </select>
+          </div>
+        </section>
+      </div>
     </main>
     <main class="library" id="library" aria-labelledby="library-title" hidden>
       <header class="library-header">
