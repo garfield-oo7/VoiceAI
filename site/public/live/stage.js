@@ -183,8 +183,9 @@ export function render(call) {
   if (view) {
     view.root.dataset.voiceState = state;
     view.hint.hidden = !ptt || camera?.source !== "screen" || !camera.track;
-    view.hint.textContent = (tap ? "Tap" : "Hold") + " the orb to talk, or choose Hands-free to talk while using another app.";
-    if (view.status.textContent !== message) view.status.textContent = message;
+    view.hint.textContent = (tap ? "Tap" : "Hold") + " the orb to talk.";
+    const callLabel = call.notice || switching ? message : state === "speaking" ? "Speaking" : showHint ? "Ready" : message;
+    if (view.status.textContent !== callLabel) view.status.textContent = callLabel;
     view.mute.textContent = muted ? "Unmute" : "Mute";
     setLabel(view.mute, muted ? "Unmute microphone" : "Mute microphone");
   }

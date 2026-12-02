@@ -248,6 +248,7 @@ function refreshScreen(preview, switched = false) {
     video.srcObject = preview.stream;
     void video.play().catch(() => {});
   }
+  screenChip.dataset.source = pause ? label + " · " + pause : label;
   screenChip.hidden = false;
   screenStatus.textContent = label + " · " + (pause || "Snapshots go with each question");
   visualChanges.dispatchEvent(new Event("sourcechange"));
