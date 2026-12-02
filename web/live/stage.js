@@ -2,6 +2,7 @@ import { createVideoPip } from "./video-pip.js";
 import { canPinSidekick, createOrbPip, mountOrbView } from "./orb-pip.js";
 import { ariaKey, bindVoiceKeys, keyLabel } from "./shortcuts.js";
 import { camera, captureStatus, stopCapture, visualChanges } from "../camera.js";
+import { demo } from "../shared.js";
 import { micStatus } from "./microphone.js";
 import { attachTalkMode, cuesEnabled, voiceShortcuts } from "../settings.js";
 import { renderCallView } from "../ui.js";
@@ -19,7 +20,10 @@ const hooks = {};
 export function connectStage(actions) {
   Object.assign(hooks, actions);
   attachVoiceKeys(window);
-  for (const type of ["status", "sourcechange"]) visualChanges.addEventListener(type, () => renderCapture());
+  for (const type of ["status", "sourcechange"]) visualChanges.addEventListener(type, () => {
+    renderCapture();
+    renderVisual(currentCall);
+  });
   let picker;
   visualChanges.addEventListener("screenpicker", ({ detail: share }) => {
     picker = { call: currentCall, share };
@@ -59,7 +63,7 @@ const pinned = createOrbPip(window.documentPictureInPicture, (win, signal) => {
   const view = mountOrbView(win, signal, {
     attachVoiceKeys, attachOrb, attachTalkMode, attachComposer: hooks.attachPinnedComposer,
     toggleMute: () => hooks.setMuted(!currentCall.mic.userMuted),
-    end: () => hooks.stopCall(), stopScreen: stopCapture,
+    interrupt: () => hooks.stopSidekick(), end: () => hooks.stopCall(), stopScreen: stopCapture,
   });
   moveMeter(win);
   signal.addEventListener("abort", () => {
@@ -97,7 +101,7 @@ const STOPPABLE = new Set(["thinking", "searching", "speaking"]);
 function canStop(call) {
   return STOPPABLE.has(voiceState(call)) || Boolean(call?.response && !call.response.cancelled);
 }
-const finePointer = matchMedia("(pointer: fine)");
+const keyboardHint = matchMedia("(pointer: fine) and (hover: hover) and (min-width: 600px)");
 /** A lookup this long with nothing playing gets a soft earcon, so silence does not read as a dropped call. */
 const SEARCH_CUE_MS = 2_500;
 let searchCue = null;
@@ -124,31 +128,62 @@ function setLabel(button, label) {
 }
 
 const MIC_LABELS = { switching: "Mic closed · switching mode", open: "Mic open", hearing: "Mic open · hearing you",
-    muted: "Mic muted", paused: "Mic paused", "hold-to-talk": "Mic closed · hold to talk" };
+    muted: "Mic muted", paused: "Mic paused", "hold-to-talk": "Mic closed" };
 const VISUAL_LABELS = { pending: "Preparing snapshot…", sent: "Snapshot sent with your question", reused: "Screen unchanged",
     screenshot: "Attached screenshot sent with your question", unavailable: "No picture for this question" };
 
-function renderMic(call, tap) {
+function renderMic(call) {
   let stateOfMic = call && micStatus(call);
   if (stateOfMic === "open" && call.mic.held && meter?.hearing) stateOfMic = "hearing";
   for (const indicator of [document.querySelector("#mic-status"), pinned.view?.mic]) {
     if (!indicator) continue;
     indicator.hidden = false;
     indicator.dataset.state = stateOfMic || "";
-    const text = !call ? "Mic off" : stateOfMic === "paused" && call.mic.echoGuard ? "Mic paused while Sidekick speaks" : stateOfMic === "hold-to-talk" && tap ? "Mic closed · tap to talk" : MIC_LABELS[stateOfMic] || "";
+    let text = MIC_LABELS[stateOfMic] || "Mic off";
+    if (stateOfMic === "paused" && call.mic.echoGuard) {
+      text = voiceState(call) === "speaking" ? "Mic paused while Sidekick speaks" : "Mic reopening after reply";
+    }
     if (indicator.textContent !== text) indicator.textContent = text;
   }
 }
 
+const previewToggle = document.querySelector("#show-preview");
+const previewPanel = document.querySelector("#preview-pop");
+let previewSource;
+function showPreview(open) {
+  previewPanel.hidden = !open;
+  previewToggle.setAttribute("aria-expanded", String(open));
+  previewToggle.textContent = open ? "Hide preview" : "Show preview";
+}
+previewToggle.addEventListener("click", () => showPreview(previewPanel.hidden));
+
 function renderCapture() {
   const { name, reason } = captureStatus();
-  const label = name ? "Sidekick is looking at: " + name : ["Sidekick can't see anything", reason].filter(Boolean).join(" · ");
+  const label = name ? "Sidekick is looking at: " + name : (reason ? "Sidekick can't see anything · " + reason : "No source selected");
+  document.querySelector(".source-row").hidden = !demo && !name && !reason && !camera?.source;
+  const sourceType = camera?.source || (demo ? "sample" : "");
+  previewToggle.hidden = !sourceType;
+  if (sourceType !== previewSource) {
+    previewSource = sourceType;
+    showPreview(Boolean(sourceType) && matchMedia("(min-width: 700px) and (min-height: 570px)").matches);
+  }
+  const sourceName = document.querySelector("#source-name");
+  const summary = name || [camera?.label, reason].filter(Boolean).join(" · ") || (demo ? "Sample camera preview" : "Starting capture…");
+  if (sourceName.textContent !== summary) sourceName.textContent = summary;
+  sourceName.title = summary;
+  sourceName.dataset.ready = String(Boolean(name));
   const source = document.querySelector("#capture-source");
   if (source.textContent !== label) source.textContent = label;
   document.querySelector("#capture-hint").hidden = !name;
   const stop = document.querySelector("#stop-capture");
   stop.hidden = !camera?.source;
   stop.textContent = camera?.failed ? "Dismiss" : camera?.opening ? "Cancel" : camera?.source === "screen" ? "Stop sharing" : "Turn off camera";
+  const chip = document.querySelector("#screen-chip");
+  chip.hidden = !camera?.source;
+  if (!chip.hidden) document.querySelector("#screen-status").textContent = summary;
+  const routeStop = document.querySelector("#stop-screen");
+  routeStop.textContent = stop.textContent;
+  routeStop.setAttribute("aria-label", camera?.source === "screen" ? "Stop sharing your screen" : stop.textContent);
   videoPip?.draw();
   const sharing = pinned.view?.sharing;
   if (sharing) {
@@ -161,9 +196,9 @@ function renderCapture() {
 
 function renderVisual(call) {
   const visual = call?.questionVisual;
+  const waiting = Boolean(call && !visual && captureStatus().name);
   for (const panel of [document.querySelector("#question-visual"), pinned.view?.visual]) {
     if (!panel) continue;
-    const waiting = panel === pinned.view?.visual && camera?.source === "screen" && camera.track && !camera.pause;
     panel.hidden = !visual && !waiting;
     const thumb = panel.querySelector("img");
     if (visual?.image && thumb.getAttribute("src") !== visual.image) thumb.src = visual.image;
@@ -188,9 +223,9 @@ export function render(call) {
   const verb = tap ? "Tap" : "Hold";
   const purpose = tap && call?.mic.held ? "to send" : "to talk";
   const gesture = verb + " " + purpose;
-  const hint = finePointer.matches ? verb + " " + keyLabel(voiceShortcuts.talk) + " " + purpose : gesture;
-  const showHint = ptt && (state === "listening" || (state === "hearing" && tap && call.mic.held));
-  const label = showHint ? hint : state === "listening" ? "Ready" : state === "hearing" && ptt ? "Recording…" : LABELS[state];
+  let label = LABELS[state];
+  if (state === "listening") label = call.mic.echoGuard ? "Reply finished" : micStatus(call) === "open" ? "Listening" : "Ready";
+  if (state === "hearing" && ptt) label = "Recording…";
   const switching = call?.switching || (call?.relinkWanted && call.hybridChange);
   const switchLabel = call?.live && call.link === "live" && !call.live.measured && !call.mic.userMuted
     ? "Mute to switch voice models." : "Switching…";
@@ -213,7 +248,7 @@ export function render(call) {
   status.dataset.speaking = String(state === "speaking");
   retryButton.hidden = !(idle && notice.retry);
 
-  renderMic(call, tap);
+  renderMic(call);
   document.querySelector("#mic-settings").hidden = !call?.mic.echoGuard;
   renderCapture();
   renderVisual(call);
@@ -232,14 +267,24 @@ export function render(call) {
   if (call && !(ptt && muted)) callButton.setAttribute("aria-keyshortcuts", ariaKey(ptt ? voiceShortcuts.talk : voiceShortcuts.mute));
   else callButton.removeAttribute("aria-keyshortcuts");
   setLabel(callButton, !call ? "Start voice" : muted ? "Unmute microphone" : ptt ? gesture : "Mute microphone");
+  const talkLabel = document.querySelector("#talk-label");
+  talkLabel.textContent = !call ? "Call Sidekick" : muted ? "Unmute" : ptt ? gesture : "Mute";
+  const shortcut = document.querySelector("#talk-shortcut");
+  shortcut.hidden = !call || (ptt && muted) || !keyboardHint.matches || Boolean(navigator.maxTouchPoints);
+  if (!shortcut.hidden) shortcut.textContent = keyLabel(ptt ? voiceShortcuts.talk : voiceShortcuts.mute);
+  const stoppable = Boolean(call && canStop(call));
+  document.querySelector("#stop-reply").hidden = !stoppable;
+  if (pinned.view?.interrupt) pinned.view.interrupt.hidden = !stoppable;
   stopVoiceButton.hidden = !call;
+  const orbHost = document.querySelector(call ? "#orb-dock" : "#orb-home");
+  if (voiceOrb.parentElement !== orbHost) orbHost.append(voiceOrb);
   const orbTalk = ptt && !call.mic.switching;
   const view = pinned.view;
   if (view) {
     view.root.dataset.voiceState = state;
-    view.hint.hidden = !orbTalk || camera?.source !== "screen" || !camera.track;
-    view.hint.textContent = (tap ? "Tap" : "Hold") + " the orb to talk.";
-    const callLabel = call.notice || switching ? message : state === "speaking" ? "Speaking" : showHint ? "Ready" : message;
+    view.hint.hidden = !orbTalk || muted;
+    view.hint.textContent = verb + " the orb " + purpose + ".";
+    const callLabel = call.notice || switching ? message : state === "speaking" ? "Speaking" : message;
     if (view.status.textContent !== callLabel) view.status.textContent = callLabel;
     view.mute.textContent = muted ? "Unmute" : "Mute";
     setLabel(view.mute, muted ? "Unmute microphone" : "Mute microphone");
@@ -337,7 +382,7 @@ export function startLevels() {
     const hearing = Boolean(currentCall?.mic.held && now - meter.micAt < 300);
     if (meter.hearing !== hearing) {
       meter.hearing = hearing;
-      renderMic(currentCall, voiceShortcuts.mode === "tap");
+      renderMic(currentCall);
     }
     // -60 dB (silence) to -10 dB (loud speech) maps to 0 to 1; it rises at once and falls over a few frames.
     const level = Math.min(1, Math.max(0, (20 * Math.log10(loudest || 1e-9) + 60) / 50));
@@ -480,6 +525,9 @@ function attachOrb(orb, signal) {
   }, signal);
 }
 if (voiceOrb) attachOrb(voiceOrb);
+document.querySelector("#stop-reply").addEventListener("click", () => {
+  if (currentCall && canStop(currentCall)) hooks.stopSidekick();
+});
 stopVoiceButton.addEventListener("click", () => hooks.stopCall());
 retryButton.addEventListener("click", () => {
   if (!currentCall) void hooks.startCall();
@@ -490,3 +538,4 @@ audioUnlock.addEventListener("click", () => {
 });
 // Draw the idle state at load, so data-voice-state is always set.
 render(null);
+keyboardHint.addEventListener("change", () => render(currentCall));

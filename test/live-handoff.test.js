@@ -428,6 +428,23 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
       assert.equal(transport.currentCall, active);
     });
   }
+  await t.test("Stop reply interrupts push to talk without hanging up", async t => {
+    const [handsFree, ptt] = element("#talk-options").children;
+    t.after(() => { call.stopCall(); handsFree.dispatchEvent(new Event("click")); });
+    ptt.dispatchEvent(new Event("click"));
+    await call.startCall();
+    const active = transport.currentCall;
+    const peer = active.peer;
+    const stop = element("#stop-reply");
+    call.sendTyped(active, store.recordTurn(active.conversation, "user", "Explain the agenda."), new Element());
+    peer.event({ type: transport.EVENT.responseCreated, response: { id: "agenda" } });
+    peer.event({ type: transport.EVENT.playbackStarted, response_id: "agenda" });
+    assert.equal(stop.hidden, false);
+    stop.dispatchEvent(new Event("click"));
+    assert.ok(peer.channel.sent.some(e => e.type === transport.EVENT.cancelResponse && e.response_id === "agenda"));
+    assert.equal(transport.currentCall, active);
+    assert.equal(element("#stop-voice").hidden, false);
+  });
   await t.test("pointer mode selection focuses the talk control and keyboard selection keeps focus", () => {
     const [handsFree, ptt] = element("#talk-options").children;
     ptt.focus();
@@ -494,7 +511,8 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     await until(() => site.link === "live" && site.peer !== first && site.mic.ptt);
     pointer("pointerup");
     assert.equal(mic.enabled, false);
-    assert.match(element("#mic-status").textContent, /hold/i);
+    assert.equal(element("#mic-status").textContent, "Mic closed");
+    assert.equal(element("#talk-label").textContent, "Hold to talk");
     assert.ok(gate.length && gate.every(enabled => !enabled), "no peer opened the mic during the switch");
     delayGrant = null;
     let now = performance.now();

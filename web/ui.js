@@ -1,3 +1,4 @@
+import { canShareScreen } from "./camera.js";
 import { api } from "./auth.js";
 import { uploadLibraryImage } from "./library.js";
 import { API, BRAND } from "./shared.js";
@@ -54,9 +55,42 @@ export function connectUi({ answer, resetConversation }) {
   Object.assign(hooks, { answer, resetConversation });
 }
 
+const latest = document.querySelector("#latest");
+let followLatest = true;
+let lastScrollTop = 0;
+function scrollToLatest() {
+  transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
+  lastScrollTop = transcriptPanel.scrollTop;
+}
+latest.addEventListener("click", () => {
+  followLatest = true;
+  latest.hidden = true;
+  scrollToLatest();
+  transcriptPanel.focus({ preventScroll: true });
+});
+transcriptPanel.addEventListener("scroll", () => {
+  if (transcriptPanel.clientHeight) {
+    const top = transcriptPanel.scrollTop;
+    const nearEnd = transcriptPanel.scrollHeight - top - transcriptPanel.clientHeight < 32;
+    if (nearEnd) followLatest = true;
+    else if (top < lastScrollTop) followLatest = false;
+    lastScrollTop = top;
+    latest.hidden = followLatest;
+  }
+});
+if (typeof ResizeObserver === "function") {
+  const resize = new ResizeObserver(() => {
+    if (followLatest && transcriptPanel.clientHeight) scrollToLatest();
+  });
+  resize.observe(transcript);
+  resize.observe(transcriptPanel);
+}
+
 export function renderTranscriptState() {
   transcriptPanel.hidden = !transcript.childElementCount;
   welcome.hidden = !transcriptPanel.hidden;
+  if (transcriptPanel.hidden) followLatest = true;
+  latest.hidden = followLatest;
 }
 
 function transcriptRow(role) {
@@ -80,9 +114,10 @@ function recordedRow(turn) {
 
 /** Show a conversation's recorded turns in the chat, as after a reload or Continue. */
 export function showConversation(session) {
+  followLatest = true;
   transcript.replaceChildren(...(session?.turns ?? []).map(recordedRow));
   renderTranscriptState();
-  transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
+  scrollToLatest();
 }
 
 function sourceList(sources) {
@@ -115,8 +150,6 @@ function sourceList(sources) {
 export function addTranscript(role, text, { lines, id, append = false, partial = false, ...details } = {}) {
   let line = lines?.get(id);
   if (typeof text !== "string" || (!text.trim() && !(line && append))) return;
-  const followTranscript = role === "user" && !lines ||
-    transcriptPanel.scrollHeight - transcriptPanel.scrollTop - transcriptPanel.clientHeight < 48;
   if (!line) {
     const entry = transcriptRow(role);
     line = entry.line;
@@ -129,7 +162,7 @@ export function addTranscript(role, text, { lines, id, append = false, partial =
   if (!append && !partial) announcer.textContent = `${role === "user" ? "You" : BRAND}: ${text}`;
   line.after(...turnDetails(details, { live: true }));
   renderTranscriptState();
-  if (followTranscript) transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
+  if (followLatest) scrollToLatest();
   return line.parentElement;
 }
 
@@ -194,9 +227,8 @@ export function renderCallView() {
   const live = Boolean(currentCall);
   if (stage.hasAttribute("data-in-call") !== live) {
     stage.toggleAttribute("data-in-call", live);
-    requestAnimationFrame(() => { transcriptPanel.scrollTop = transcriptPanel.scrollHeight; });
   }
-  callSharing.hidden = !live;
+  callSharing.hidden = !live && canShareScreen;
   const screenshotMessage = currentCall?.screenshotMessage || "";
   if (screenshotStatus.textContent !== screenshotMessage) screenshotStatus.textContent = screenshotMessage;
 }
@@ -417,7 +449,9 @@ export function syncHistoryView() {
   pastChat.hidden = !session;
   cameraScreen.inert = Boolean(session);
   if (session) {
-    pastChatTitle.textContent = session.title || "Conversation";
+    const opening = session.turns.find(turn => turn.role === "user")?.text;
+    pastChatTitle.textContent = session.title && opening?.startsWith(session.title)
+      ? opening.split("\n", 1)[0] : session.title || "Conversation";
     pastChatDate.textContent = sessionDate(session);
     pastChatDate.dateTime = new Date(session.startedAt).toISOString();
     pastChatEmpty.hidden = session.turns.length > 0;
@@ -427,6 +461,11 @@ export function syncHistoryView() {
   } else if (wasOpen && !chat.hidden) {
     (desktop.matches ? message : openSidebar).focus();
   }
+  const routeHeader = !settingsPanel.hidden ? settingsPanel.querySelector("header")
+    : !library.hidden ? library.querySelector("header")
+    : session ? pastChat.querySelector("header") : document.body;
+  const chip = document.querySelector("#screen-chip");
+  if (chip.parentElement !== routeHeader) routeHeader.append(chip);
   renderHistory();
 }
 
