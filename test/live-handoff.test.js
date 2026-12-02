@@ -294,6 +294,9 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
       return events;
     }
     frame("FIRST");
+    element("#phone-camera").dispatchEvent(new Event("loadeddata"));
+    assert.equal(element("#capture-source").textContent, "Sidekick is looking at: First window");
+    assert.equal(element("#capture-hint").hidden, false);
     const first = await ask();
     assert.equal(first.find(e => e.item?.content[0]?.type === "input_image").item.content[0].image_url, image());
     assert.match(caption(), /snapshot sent/i);
@@ -327,7 +330,8 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
       assert.equal(caption(), "No picture for this question");
       assert.equal(panel.hidden, false);
     });
-    camera.stopScreen();
+    track.dispatchEvent(new Event("ended"));
+    assert.match(element("#capture-source").textContent, /can't see anything.*sharing ended/i);
     assert.ok(panel.hidden);
     assert.equal(image(), undefined);
   });

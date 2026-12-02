@@ -672,3 +672,10 @@ button.voice-orb:active { transform: scale(.97); }
 
 .talk-controls { display: flex; flex-wrap: wrap; gap: .3rem .7rem; align-items: center; font-size: .85rem; }
 #talk-options button { width: auto; white-space: nowrap; }
+
+.capture-status { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .6rem; margin-bottom: .35rem; font-size: .85rem; overflow-wrap: anywhere; }
+#capture-source { font-weight: 600; }
+#capture-hint { color: var(--muted); }
+#stop-capture { padding: .3rem .65rem; border: 1px solid var(--line); border-radius: 1rem; background: var(--surface); color: var(--ink); }
+#mic-settings { color: var(--ink); }
+body:has(#chat:not([hidden]) #past-chat[hidden]) .screen-chip { display: none; }

@@ -123,9 +123,15 @@
 
           <div class="compose">
             <div class="question-visual" id="question-visual" hidden><img alt="Snapshot sent with your question"><span role="status"></span></div>
+            <div class="capture-status">
+              <span id="capture-source" role="status">Sidekick can't see anything</span>
+              <span id="capture-hint" hidden>Snapshots go with each question</span>
+              <button id="stop-capture" type="button" hidden>Stop sharing</button>
+            </div>
             <div class="talk-controls">
               <div class="voice-tiers" id="talk-options" role="group" aria-label="Microphone mode"></div>
-              <span id="mic-status" role="status" hidden></span>
+              <span id="mic-status" role="status">Mic off</span>
+              <a href="#settings" id="mic-settings" hidden>Settings</a>
             </div>
             <div class="compose-status">
               <p class="status" id="status" data-state="idle" role="status"></p>

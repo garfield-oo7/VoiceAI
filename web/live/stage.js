@@ -1,6 +1,6 @@
 import { canPinSidekick, createOrbPip, mountOrbView } from "./orb-pip.js";
 import { ariaKey, bindVoiceKeys, keyLabel } from "./shortcuts.js";
-import { camera, visualChanges } from "../camera.js";
+import { camera, captureStatus, stopCapture, visualChanges } from "../camera.js";
 import { micStatus } from "./microphone.js";
 import { attachTalkMode, cuesEnabled, voiceShortcuts } from "../settings.js";
 import { renderCallView } from "../ui.js";
@@ -18,6 +18,7 @@ const hooks = {};
 export function connectStage(actions) {
   Object.assign(hooks, actions);
   attachVoiceKeys(window);
+  for (const type of ["status", "sourcechange"]) visualChanges.addEventListener(type, () => renderCapture());
   let picker;
   visualChanges.addEventListener("screenpicker", ({ detail: share }) => { picker = { call: currentCall, share }; });
   visualChanges.addEventListener("screengranted", ({ detail: share }) => {
@@ -40,7 +41,7 @@ const pinned = createOrbPip(window.documentPictureInPicture, (win, signal) => {
   const view = mountOrbView(win, signal, {
     attachVoiceKeys, attachOrb, attachTalkMode, attachComposer: hooks.attachPinnedComposer,
     toggleMute: () => hooks.setMuted(!currentCall.mic.userMuted),
-    end: () => hooks.stopCall(), stopScreen: hooks.stopScreen,
+    end: () => hooks.stopCall(), stopScreen: stopCapture,
   });
   moveMeter(win);
   signal.addEventListener("abort", () => {
@@ -109,10 +110,28 @@ function renderMic(call, tap) {
   if (stateOfMic === "open" && call.mic.held && meter?.hearing) stateOfMic = "hearing";
   for (const indicator of [document.querySelector("#mic-status"), pinned.view?.mic]) {
     if (!indicator) continue;
-    indicator.hidden = !call;
+    indicator.hidden = false;
     indicator.dataset.state = stateOfMic || "";
-    const text = stateOfMic === "hold-to-talk" && tap ? "Mic closed · tap to talk" : MIC_LABELS[stateOfMic] || "";
+    const text = !call ? "Mic off" : stateOfMic === "paused" && call.mic.echoGuard ? "Mic paused while Sidekick speaks" : stateOfMic === "hold-to-talk" && tap ? "Mic closed · tap to talk" : MIC_LABELS[stateOfMic] || "";
     if (indicator.textContent !== text) indicator.textContent = text;
+  }
+}
+
+function renderCapture() {
+  const { name, reason } = captureStatus();
+  const label = name ? "Sidekick is looking at: " + name : ["Sidekick can't see anything", reason].filter(Boolean).join(" · ");
+  const source = document.querySelector("#capture-source");
+  if (source.textContent !== label) source.textContent = label;
+  document.querySelector("#capture-hint").hidden = !name;
+  const stop = document.querySelector("#stop-capture");
+  stop.hidden = !camera?.source;
+  stop.textContent = camera?.source === "screen" ? "Stop sharing" : "Turn off camera";
+  const sharing = pinned.view?.sharing;
+  if (sharing) {
+    const text = sharing.querySelector("span");
+    if (text.textContent !== label) text.textContent = label;
+    sharing.querySelector("button").hidden = stop.hidden;
+    sharing.querySelector("button").textContent = stop.textContent;
   }
 }
 
@@ -171,6 +190,8 @@ export function render(call) {
   retryButton.hidden = !(idle && notice.retry);
 
   renderMic(call, tap);
+  document.querySelector("#mic-settings").hidden = !call?.mic.echoGuard;
+  renderCapture();
   renderVisual(call);
   const muted = Boolean(call?.mic.userMuted);
   callButton.dataset.hold = String(ptt);
