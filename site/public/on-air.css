@@ -101,7 +101,8 @@
 .stage:has(#show-preview:not([hidden])):has(input[value="screen"]:checked) #share-screen { display: none; }
 #screenshot-status { text-align: center; }
 .stage:not([data-transcript]) .instrument { container-type: size; }
-.stage:not([data-transcript]) .dial { max-width: max(3.4rem, calc(100cqh - 7.2rem)); }
+.stage:not([data-transcript]) .dial { max-width: max(3.4rem, calc(100cqh - 7.2rem - var(--reply-space, 0px))); }
+.instrument:has(#stop-reply:not([hidden])) { --reply-space: calc(39px + clamp(.35rem, 1.5dvh, 1rem)); }
 .stage:not([data-in-call]):has(#welcome:not([hidden])) .instrument { justify-content: end; padding-bottom: .5rem; }
 .stage:not([data-in-call]):has(#welcome:not([hidden])) .reader { justify-content: start; padding-top: clamp(.5rem, 3dvh, 2rem); }
 #talk-options { border: 0; }
