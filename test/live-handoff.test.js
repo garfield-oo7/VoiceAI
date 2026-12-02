@@ -78,6 +78,7 @@ class Peer extends EventTarget {
       close() { this.readyState = "closed"; },
     };
   }
+  async getStats() { return new Map(); }
   async createOffer() { return { sdp: "initial SDP" }; }
   async setLocalDescription() { this.localDescription = { sdp: "gathered SDP" }; }
   async setRemoteDescription({ sdp }) {
@@ -352,6 +353,35 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     await until(() => transport.currentCall?.link === "live");
     assert.equal(pipRequests, before + 2);
     assert.equal(element("#pin-sidekick").hidden, false);
+  });
+  await t.test("a fresh orb tap stops playback during a mode switch", async t => {
+    t.after(() => call.stopCall());
+    t.after(() => { element("#allow-interrupt").checked = false; });
+    element("#allow-interrupt").checked = true;
+    await call.startCall();
+    const active = transport.currentCall;
+    const peer = active.peer;
+    const { EVENT } = transport;
+    call.sendTyped(active, store.recordTurn(active.conversation, "user", "Tell me a story."), new Element());
+    peer.event({ type: EVENT.responseCreated, response: { id: "speaking" } });
+    peer.event({ type: EVENT.playbackStarted, response_id: "speaking" });
+    peer.event({ type: EVENT.speechStarted, item_id: "overlap" });
+    const orb = element("#voice-orb");
+    const down = () => orb.dispatchEvent(Object.assign(new Event("pointerdown"), { button: 0, isPrimary: true, pointerId: 1 }));
+    const click = () => orb.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+    const cancels = () => peer.channel.sent.filter(event => event.type === EVENT.cancelResponse);
+    assert.equal(orb.getAttribute("aria-label"), "Stop Sidekick");
+    down();
+    element("#talk-options").children[1].dispatchEvent(new Event("click"));
+    click();
+    assert.equal(cancels().length, 0);
+    down();
+    click();
+    assert.deepEqual(cancels().map(event => event.response_id), ["speaking"]);
+    assert.equal(peer.channel.sent.filter(event => event.type === EVENT.clearPlayback).length, 1);
+    assert.equal(transport.speaker.muted, true);
+    assert.equal(peer.mic.enabled, false);
+    assert.equal(transport.currentCall, active);
   });
   await t.test("pointer mode selection focuses the talk control and keyboard selection keeps focus", () => {
     const [handsFree, ptt] = element("#talk-options").children;

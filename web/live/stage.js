@@ -86,8 +86,8 @@ export function voiceState(call) {
   if (call.link !== "live") return call.link;
   const { turn, mic } = call;
   if (call.live?.state) return call.live.state;
+  if (call.output?.playing && !call.output.cleared) return "speaking";
   if (call.heard || mic.held) return "hearing";
-  if (call.output?.playing) return "speaking";
   if (turn?.phase === "searching") return "searching";
   if (turn?.phase === "settling" || turn?.phase === "thinking") return "thinking";
   if (mic.userMuted) return "muted";
@@ -389,7 +389,12 @@ function attachTalkButton(button, handsFreeAction, signal) {
   let held = null;
   let pointerGesture;
   button.addEventListener("click", event => {
-    if (currentCall?.mic.switching || (event.detail && pointerGesture !== currentCall?.mic.gesture)) return;
+    if (event.detail && (pointerGesture?.call !== currentCall || pointerGesture?.generation !== currentCall?.mic.gesture ||
+        pointerGesture?.switching !== currentCall?.mic.switching)) return;
+    if (currentCall?.mic.switching) {
+      if (!currentCall.mic.ptt && button !== callButton) handsFreeAction();
+      return;
+    }
     if (!currentCall) void hooks.startCall();
     else if (currentCall.mic.ptt && currentCall.mic.userMuted) hooks.setMuted(false);
     else if (!currentCall.mic.ptt) handsFreeAction();
@@ -399,7 +404,7 @@ function attachTalkButton(button, handsFreeAction, signal) {
     }
   }, { signal });
   button.addEventListener("pointerdown", event => {
-    pointerGesture = currentCall?.mic.switching ? null : currentCall?.mic.gesture;
+    pointerGesture = { call: currentCall, generation: currentCall?.mic.gesture, switching: currentCall?.mic.switching };
     if (voiceShortcuts.mode !== "hold" || event.button !== 0 || !event.isPrimary || !beginTalkingIn(win)) return;
     held = { id: event.pointerId, turn: currentCall.turn };
     button.setPointerCapture(event.pointerId);
@@ -408,7 +413,7 @@ function attachTalkButton(button, handsFreeAction, signal) {
     if (held?.id !== event.pointerId) return;
     const { turn } = held;
     held = null;
-    if (pointerGesture === currentCall?.mic.gesture && currentCall?.turn === turn) hooks.endTalking(send);
+    if (pointerGesture?.generation === currentCall?.mic.gesture && currentCall?.turn === turn) hooks.endTalking(send);
   }
   button.addEventListener("pointerup", event => {
     const hit = button.ownerDocument.elementFromPoint(event.clientX, event.clientY);
