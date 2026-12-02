@@ -19,6 +19,7 @@ const hooks = {};
 export function connectStage(actions) {
   Object.assign(hooks, actions);
   attachVoiceKeys(window);
+  keyboardLayout.addEventListener("change", () => render(currentCall));
   for (const type of ["status", "sourcechange"]) visualChanges.addEventListener(type, () => {
     renderCapture();
     renderVisual(currentCall);
@@ -100,7 +101,7 @@ const STOPPABLE = new Set(["thinking", "searching", "speaking"]);
 function canStop(call) {
   return STOPPABLE.has(voiceState(call)) || Boolean(call?.response && !call.response.cancelled);
 }
-const finePointer = matchMedia("(pointer: fine)");
+const keyboardLayout = matchMedia("(min-width: 800px) and (pointer: fine)");
 /** A lookup this long with nothing playing gets a soft earcon, so silence does not read as a dropped call. */
 const SEARCH_CUE_MS = 2_500;
 let searchCue = null;
@@ -199,7 +200,7 @@ export function render(call) {
   const verb = tap ? "Tap" : "Hold";
   const purpose = tap && call?.mic.held ? "to send" : "to talk";
   const gesture = verb + " " + purpose;
-  const hint = finePointer.matches ? verb + " " + keyLabel(voiceShortcuts.talk) + " " + purpose : gesture;
+  const hint = verb + " " + (keyboardLayout.matches && !navigator.maxTouchPoints ? keyLabel(voiceShortcuts.talk) : "the mic") + " " + purpose;
   const showHint = ptt && (state === "listening" || (state === "hearing" && tap && call.mic.held));
   const label = showHint ? hint : state === "listening" ? "Ready" : state === "hearing" && ptt ? "Recording…" : LABELS[state];
   const switching = call?.switching || (call?.relinkWanted && call.hybridChange);
