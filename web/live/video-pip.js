@@ -34,7 +34,7 @@ export function createVideoPip(read, changed) {
 
   function draw() {
     if (!player) return;
-    const { state, mic, source, snapshot } = read();
+    const { state, stateLabel, mic, source, snapshot } = read();
     if (snapshot !== visual) {
       visual = snapshot;
       if (snapshot?.image && image?.src !== snapshot.image) {
@@ -56,11 +56,17 @@ export function createVideoPip(read, changed) {
     };
     ctx.fillStyle = color("bg");
     ctx.fillRect(0, 0, 480, 270);
-    ctx.fillStyle = color("mint");
+    const orb = ctx.createRadialGradient(29, 29, 1, 32, 34, 15);
+    orb.addColorStop(0, color(state === "muted" ? "muted" : "mint"));
+    orb.addColorStop(1, color("green"));
+    ctx.fillStyle = orb;
     ctx.beginPath();
-    ctx.arc(32, 34, 12, 0, 2 * Math.PI);
+    ctx.arc(32, 34, 15, 0, 2 * Math.PI);
     ctx.fill();
-    line("Sidekick · " + state, 55, 42, 404, 26, "ink", 650);
+    ctx.fillStyle = color("ink");
+    const bars = state === "speaking" || state === "hearing" ? [6, 14, 9] : [3, 5, 3];
+    bars.forEach((height, i) => ctx.fillRect(26 + i * 5, 34 - height / 2, 2, height));
+    line("Sidekick · " + stateLabel, 55, 42, 404, 26, "ink", 650);
     line(mic, 20, 76, 440, 19, "muted");
     const thumb = image?.complete && image.naturalWidth;
     const width = thumb ? 287 : 440;
@@ -120,7 +126,7 @@ export function createVideoPip(read, changed) {
     observer.observe(document.documentElement, { attributeFilter: ["data-theme"] });
     observer.observe(document.querySelector("#transcript"), { subtree: true, childList: true, characterData: true });
     document.body.append(video);
-    video.srcObject = canvas.captureStream(10);
+    try { video.srcObject = canvas.captureStream(10); } catch (error) { close(); throw error; }
     draw();
     void video.play().catch(() => {});
     // The first paint can precede the capture track's first frame in Safari.
@@ -133,6 +139,7 @@ export function createVideoPip(read, changed) {
     if (player !== video || active()) return;
     if (document.pictureInPictureEnabled && video.requestPictureInPicture) await video.requestPictureInPicture();
     else video.webkitSetPresentationMode("picture-in-picture");
+    if (video !== player && document.pictureInPictureElement === video) await document.exitPictureInPicture();
   }
   return { prepare, open, close, draw, active, get ready() { return player?.readyState >= 2; } };
 }

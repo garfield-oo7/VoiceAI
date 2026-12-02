@@ -44,12 +44,12 @@ export function pinSharedScreen(call, share) {
 const pinButton = document.querySelector("#pin-sidekick");
 const canPin = canPinSidekick(window);
 const floatButton = document.querySelector("#float-status");
-const videoPip = window.documentPictureInPicture ? null : createVideoPip(() => ({
-  state: LABELS[voiceState(currentCall)] || "Ready",
-  mic: document.querySelector("#mic-status").textContent,
-  source: document.querySelector("#capture-source").textContent,
-  snapshot: currentCall?.questionVisual,
-}), () => { floatButton.hidden = !currentCall || videoPip.active(); });
+const videoPip = window.documentPictureInPicture ? null : createVideoPip(() => {
+  const state = voiceState(currentCall);
+  return { state, stateLabel: state === "speaking" ? "Speaking" : LABELS[state] || "Ready",
+    mic: document.querySelector("#mic-status").textContent, source: document.querySelector("#capture-source").textContent,
+    snapshot: currentCall?.questionVisual };
+}, () => { floatButton.hidden = !currentCall || videoPip.active(); });
 let videoCall;
 floatButton.addEventListener("click", () => {
   videoPip.open().catch(() => setStatus("Couldn't float the status card. Try Float status again.", "error"));
@@ -219,7 +219,7 @@ export function render(call) {
   renderVisual(call);
   if (videoPip && call && call !== videoCall) {
     videoCall = call;
-    videoPip.prepare();
+    try { videoPip.prepare(); } catch (error) { console.warn("Could not prepare floating status.", error); }
   }
   floatButton.hidden = !videoPip || !call || videoPip.active();
   const muted = Boolean(call?.mic.userMuted);
