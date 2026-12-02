@@ -335,6 +335,28 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     assert.ok(panel.hidden);
     assert.equal(image(), undefined);
   });
+  await t.test("unplugging the camera clears the current thumbnail and keeps the transcript image", async t => {
+    t.after(() => { call.stopCall(); camera.stopCapture(); });
+    element('input[name="camera"]:checked').value = "phone";
+    camera.startCamera();
+    await until(() => camera.camera?.stream && !element("#phone-camera").hidden);
+    Object.assign(element("#phone-camera"), { readyState: 2, videoWidth: 40, videoHeight: 40, pixels: "CAMERA" });
+    await call.startCall();
+    const active = transport.currentCall;
+    const row = new Element();
+    row.querySelector = selector => row.children.find(child => "." + child.className === selector);
+    call.sendTyped(active, store.recordTurn(active.conversation, "user", "What do you see?"), row);
+    const panel = element("#question-visual");
+    const jpeg = "data:image/jpeg;base64,CAMERA";
+    assert.equal(panel.querySelector("img").src, jpeg);
+    const [track] = camera.camera.stream.getVideoTracks();
+    track.readyState = "ended";
+    track.dispatchEvent(new Event("ended"));
+    assert.match(element("#capture-source").textContent, /camera disconnected/i);
+    assert.ok(panel.hidden);
+    assert.equal(panel.querySelector("img").src, undefined);
+    assert.equal(row.querySelector(".turn-frame").children[0].src, jpeg);
+  });
   await t.test("Start voice requests the orb once for an existing share in the click handler", async t => {
     t.after(() => call.stopCall());
     const share = async label => {
