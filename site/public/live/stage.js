@@ -59,7 +59,7 @@ const pinned = createOrbPip(window.documentPictureInPicture, (win, signal) => {
   const view = mountOrbView(win, signal, {
     attachVoiceKeys, attachOrb, attachTalkMode, attachComposer: hooks.attachPinnedComposer,
     toggleMute: () => hooks.setMuted(!currentCall.mic.userMuted),
-    end: () => hooks.stopCall(), stopScreen: stopCapture,
+    interrupt: () => hooks.stopSidekick(), end: () => hooks.stopCall(), stopScreen: stopCapture,
   });
   moveMeter(win);
   signal.addEventListener("abort", () => {
@@ -232,6 +232,9 @@ export function render(call) {
   if (call && !(ptt && muted)) callButton.setAttribute("aria-keyshortcuts", ariaKey(ptt ? voiceShortcuts.talk : voiceShortcuts.mute));
   else callButton.removeAttribute("aria-keyshortcuts");
   setLabel(callButton, !call ? "Start voice" : muted ? "Unmute microphone" : ptt ? gesture : "Mute microphone");
+  const stoppable = Boolean(call && canStop(call));
+  document.querySelector("#stop-reply").hidden = !stoppable;
+  if (pinned.view?.interrupt) pinned.view.interrupt.hidden = !stoppable;
   stopVoiceButton.hidden = !call;
   const orbTalk = ptt && !call.mic.switching;
   const view = pinned.view;
@@ -480,6 +483,9 @@ function attachOrb(orb, signal) {
   }, signal);
 }
 if (voiceOrb) attachOrb(voiceOrb);
+document.querySelector("#stop-reply").addEventListener("click", () => {
+  if (currentCall && canStop(currentCall)) hooks.stopSidekick();
+});
 stopVoiceButton.addEventListener("click", () => hooks.stopCall());
 retryButton.addEventListener("click", () => {
   if (!currentCall) void hooks.startCall();

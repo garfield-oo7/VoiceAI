@@ -56,7 +56,7 @@ export function createOrbPip(api, mount) {
 }
 
 /** Create the controls in the new document. The opener keeps the call, draft, theme and screen capture. */
-export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachTalkMode, attachComposer, toggleMute, end, stopScreen }) {
+export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachTalkMode, attachComposer, toggleMute, interrupt, end, stopScreen }) {
   const doc = win.document;
   doc.title = "Sidekick";
   doc.documentElement.lang = document.documentElement.lang;
@@ -80,7 +80,7 @@ export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachTa
       <div class="talk-controls" role="group" aria-label="Microphone mode"></div>
       <span class="mic-status" role="status"></span>
     </div>
-    <div class="talk-hint" hidden></div>
+    <div class="reply-tools"><div class="talk-hint" hidden></div><button type="button" class="interrupt" hidden>Stop reply</button></div>
     <ol class="captions" aria-label="Conversation" tabindex="0"></ol>
     <aside class="screen-context" aria-label="Screen context">
     <div class="sharing"><span role="status"></span><button type="button">Stop sharing</button></div>
@@ -91,6 +91,8 @@ export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachTa
   const root = doc.querySelector("main");
   const orb = doc.importNode(document.querySelector("#voice-orb"), true);
   root.querySelector("header").prepend(orb);
+  const interruptButton = root.querySelector(".interrupt");
+  interruptButton.addEventListener("click", interrupt, { signal });
   const mute = root.querySelector(".mute");
   mute.addEventListener("click", toggleMute, { signal });
   root.querySelector(".end").addEventListener("click", end, { signal });
@@ -134,5 +136,5 @@ export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachTa
   syncCaptions();
   signal.addEventListener("abort", () => observer.disconnect(), { once: true });
   syncPage();
-  return { root, orb, mute, sharing, hint: root.querySelector(".talk-hint"), visual: root.querySelector(".question-visual"), mic: root.querySelector(".mic-status"), status: root.querySelector("header [role=status]") };
+  return { root, orb, mute, interrupt: interruptButton, sharing, hint: root.querySelector(".talk-hint"), visual: root.querySelector(".question-visual"), mic: root.querySelector(".mic-status"), status: root.querySelector("header [role=status]") };
 }
