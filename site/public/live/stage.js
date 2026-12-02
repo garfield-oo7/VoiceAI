@@ -1,6 +1,8 @@
 import { canPinSidekick, createOrbPip, mountOrbView } from "./orb-pip.js";
 import { ariaKey, bindVoiceKeys, keyLabel } from "./shortcuts.js";
-import { cuesEnabled, voiceShortcuts } from "../settings.js";
+import { camera, visualChanges } from "../camera.js";
+import { micStatus } from "./microphone.js";
+import { attachTalkMode, cuesEnabled, voiceShortcuts } from "../settings.js";
 import { renderCallView } from "../ui.js";
 import { audioUnlock, currentCall, playSpeaker } from "./transport.js";
 
@@ -16,6 +18,15 @@ const hooks = {};
 export function connectStage(actions) {
   Object.assign(hooks, actions);
   attachVoiceKeys(window);
+  let picker;
+  visualChanges.addEventListener("screenpicker", ({ detail: share }) => { picker = { call: currentCall, share }; });
+  visualChanges.addEventListener("screengranted", ({ detail: share }) => {
+    const request = picker;
+    picker = null;
+    if (!canPin || !request?.call || request.share !== share) return;
+    const currentShare = () => request.call === currentCall && share === camera && share.track?.readyState === "live";
+    void pinned.open({ currentShare }).then(() => render(currentCall), error => console.warn("Automatic pin unavailable.", error));
+  });
 }
 
 const pinButton = document.querySelector("#pin-sidekick");
@@ -23,7 +34,7 @@ const canPin = canPinSidekick(window);
 let talkWindow = null;
 const pinned = createOrbPip(window.documentPictureInPicture, (win, signal) => {
   const view = mountOrbView(win, signal, {
-    attachVoiceKeys, attachOrb, attachComposer: hooks.attachPinnedComposer,
+    attachVoiceKeys, attachOrb, attachTalkMode, attachComposer: hooks.attachPinnedComposer,
     toggleMute: () => hooks.setMuted(!currentCall.mic.userMuted),
     end: () => hooks.stopCall(), stopScreen: hooks.stopScreen,
   });
@@ -84,6 +95,33 @@ function setLabel(button, label) {
   button.title = label;
 }
 
+const MIC_LABELS = { switching: "Mic closed · switching mode", open: "Mic open", hearing: "Mic open · hearing you",
+    muted: "Mic muted", paused: "Mic paused", "hold-to-talk": "Mic closed · hold to talk" };
+const VISUAL_LABELS = { sent: "Snapshot sent with your question", reused: "Screen unchanged",
+    screenshot: "Attached screenshot sent with your question", unavailable: "No picture for this question" };
+
+function renderInputs(call, tap) {
+  const stateOfMic = call && micStatus(call);
+  for (const indicator of [document.querySelector("#mic-status"), pinned.view?.mic]) {
+    if (!indicator) continue;
+    indicator.hidden = !call;
+    const text = stateOfMic === "hold-to-talk" && tap ? "Mic closed · tap to talk" : MIC_LABELS[stateOfMic] || "";
+    if (indicator.textContent !== text) indicator.textContent = text;
+  }
+  const visual = call?.questionVisual;
+  for (const panel of [document.querySelector("#question-visual"), pinned.view?.visual]) {
+    if (!panel) continue;
+    panel.hidden = !visual;
+    const thumb = panel.querySelector("img");
+    if (visual?.image && thumb.getAttribute("src") !== visual.image) thumb.src = visual.image;
+    if (!visual?.image) thumb.removeAttribute("src");
+    thumb.hidden = !visual?.image;
+    const caption = panel.querySelector("span");
+    const label = VISUAL_LABELS[visual?.kind] || "";
+    if (caption.textContent !== label) caption.textContent = label;
+  }
+}
+
 /**
  * The only writer of the voice state, the status line and the call controls. #call starts a call, then is Mute
  * (hands-free) or the talk control (push to talk); End ends it; the orb's label names what a tap on it does.
@@ -99,7 +137,7 @@ export function render(call) {
   const gesture = verb + " " + purpose;
   const hint = finePointer.matches ? verb + " " + keyLabel(voiceShortcuts.talk) + " " + purpose : gesture;
   const showHint = ptt && (state === "listening" || (state === "hearing" && tap && call.mic.held));
-  const label = showHint ? hint : state === "listening" ? "Listening" : LABELS[state];
+  const label = showHint ? hint : state === "listening" ? "Ready" : LABELS[state];
   const switching = call?.switching || (call?.relinkWanted && call.hybridChange);
   const switchLabel = call?.live && call.link === "live" && !call.live.measured && !call.mic.userMuted
     ? "Mute to switch voice models." : "Switching…";
@@ -122,6 +160,7 @@ export function render(call) {
   status.dataset.speaking = String(state === "speaking");
   retryButton.hidden = !(idle && notice.retry);
 
+  renderInputs(call, tap);
   const muted = Boolean(call?.mic.userMuted);
   callButton.dataset.hold = String(ptt);
   callButton.classList.toggle("live", Boolean(call) && !muted);
@@ -136,6 +175,8 @@ export function render(call) {
   const view = pinned.view;
   if (view) {
     view.root.dataset.voiceState = state;
+    view.hint.hidden = !ptt || camera?.source !== "screen" || !camera.track;
+    view.hint.textContent = (tap ? "Tap" : "Hold") + " the orb to talk, or choose Hands-free to talk while using another app.";
     if (view.status.textContent !== message) view.status.textContent = message;
     view.mute.textContent = muted ? "Unmute" : "Mute";
     setLabel(view.mute, muted ? "Unmute microphone" : "Mute microphone");
@@ -326,7 +367,9 @@ function beginTalkingIn(win, options) {
 function attachTalkButton(button, handsFreeAction, signal) {
   const win = button.ownerDocument.defaultView;
   let held = null;
-  button.addEventListener("click", () => {
+  let pointerGesture;
+  button.addEventListener("click", event => {
+    if (currentCall?.mic.switching || (event.detail && pointerGesture !== currentCall?.mic.gesture)) return;
     if (!currentCall) void hooks.startCall();
     else if (currentCall.mic.ptt && currentCall.mic.userMuted) hooks.setMuted(false);
     else if (!currentCall.mic.ptt) handsFreeAction();
@@ -336,6 +379,7 @@ function attachTalkButton(button, handsFreeAction, signal) {
     }
   }, { signal });
   button.addEventListener("pointerdown", event => {
+    pointerGesture = currentCall?.mic.switching ? null : currentCall?.mic.gesture;
     if (voiceShortcuts.mode !== "hold" || event.button !== 0 || !event.isPrimary || !beginTalkingIn(win)) return;
     held = { id: event.pointerId, turn: currentCall.turn };
     button.setPointerCapture(event.pointerId);
@@ -344,7 +388,7 @@ function attachTalkButton(button, handsFreeAction, signal) {
     if (held?.id !== event.pointerId) return;
     const { turn } = held;
     held = null;
-    if (currentCall?.turn === turn) hooks.endTalking(send);
+    if (pointerGesture === currentCall?.mic.gesture && currentCall?.turn === turn) hooks.endTalking(send);
   }
   button.addEventListener("pointerup", event => {
     const hit = button.ownerDocument.elementFromPoint(event.clientX, event.clientY);
