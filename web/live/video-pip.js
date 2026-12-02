@@ -123,6 +123,8 @@ export function createVideoPip(read, changed) {
     video.srcObject = canvas.captureStream(10);
     draw();
     void video.play().catch(() => {});
+    // The first paint can precede the capture track's first frame in Safari.
+    requestAnimationFrame(() => { if (video === player) draw(); });
   }
   async function open() {
     prepare();
@@ -132,5 +134,5 @@ export function createVideoPip(read, changed) {
     if (document.pictureInPictureEnabled && video.requestPictureInPicture) await video.requestPictureInPicture();
     else video.webkitSetPresentationMode("picture-in-picture");
   }
-  return { prepare, open, close, draw, active };
+  return { prepare, open, close, draw, active, get ready() { return player?.readyState >= 2; } };
 }
