@@ -69,3 +69,6 @@
 .pinned button:disabled { opacity: .55; cursor: default; }
 .pinned textarea { flex: 1; min-width: 0; resize: vertical; }
 .pinned :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.pinned .talk-controls { display: flex; gap: .25rem; }
+.pinned .talk-controls [aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }

@@ -6,6 +6,7 @@ import { amendTurn, chatMemory, openConversation, recordTurn } from "../store.js
 import { addFrameThumb, addTranscript, clearAnswerChips, removeLiveRow, renderHistory } from "../ui.js";
 import { finishSpeech, followSpeech, heardWords, inboundAudio, listenSpeech, renderSpeech, speechElapsed, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
 import { cue, measureLevel, remoteLevel, render, setStatus, startLevels, stopLevels, streamLevel } from "./stage.js";
+import { applyMic } from "./microphone.js";
 import { imageBudget, ScreenItem } from "./screen.js";
 import { LIVE_MODEL, LiveSession } from "./live-session.js";
 import { runLiveTool, runTool } from "./tools.js";
@@ -194,12 +195,6 @@ export function sendVoiceContext(call, turn) {
 
 function sendToolOutput(call, callId, output) {
   send(call, { type: EVENT.createItem, item: { type: ITEM.toolOutput, call_id: callId, output: JSON.stringify(output) } });
-}
-
-/** Only this writes the mic track: muted by the user, guarded while Sidekick speaks, or (push to talk) not held. */
-function applyMic(call) {
-  const { ptt, held, userMuted, echoGuard } = call.mic;
-  for (const track of call.micStream?.getAudioTracks() ?? []) track.enabled = !call.handoffMuted && !userMuted && !echoGuard && (!ptt || held);
 }
 
 function newTurn(call, origin) {
@@ -484,6 +479,14 @@ function adopt(call, options) {
 export function applySettings() {
   const call = currentCall;
   if (!call) return warmCall();
+  const ptt = wantedOptions(call).pushToTalk;
+  if (call.mic.selectedPtt !== ptt) {
+    call.mic.selectedPtt = ptt;
+    call.mic.switching = true;
+    call.mic.gesture++;
+    if (call.mic.held) release(call, false);
+    applyMic(call);
+  }
   reconcileSettings(call);
   renderVoicePill();
   step(call);
@@ -502,7 +505,7 @@ function wantedOptions(call = currentCall) {
 function reconcileSettings(call) {
   const wanted = wantedOptions(call);
   call.hybridChange = Boolean(wanted.liveBeta || call.asked.liveBeta);
-  call.relinkWanted = RELINK_OPTIONS.some((key) => wanted[key] !== call.asked[key]);
+  call.relinkWanted = call.mic.switching || RELINK_OPTIONS.some((key) => wanted[key] !== call.asked[key]);
   if (call.live) {
     const book = call.conversation.book;
     call.relinkWanted ||= (book?.looked ? book.id : null) !== call.liveBook ||
@@ -1072,7 +1075,7 @@ export async function startCall() {
     asked: options,
     options: { ...options },
     link: "connecting",
-    mic: { ptt: options.pushToTalk, held: false, heldAt: 0, awaitingSoloRelease: false, userMuted: false, echoGuard: false, guardedItems: new Set() },
+    mic: { selectedPtt: options.pushToTalk, switching: false, gesture: 0, ptt: options.pushToTalk, held: false, heldAt: 0, awaitingSoloRelease: false, userMuted: false, echoGuard: false, guardedItems: new Set() },
     micStream: null,
     /** The newest mic request: only its stream is kept (callMic). */
     micRequest: null,
@@ -1228,6 +1231,7 @@ async function connect(call, { fresh = false } = {}) {
   call.link = "live";
   call.switching = false;
   call.handoffMuted = false;
+  call.mic.switching = call.mic.ptt !== call.mic.selectedPtt;
   applyMic(call);
   if (live && call.mic.userMuted) live.mute(true);
   reconcileSettings(call);
@@ -1404,7 +1408,13 @@ function callMic(call, attempt) {
       throw new DOMException("The call ended", "AbortError");
     }
     call.micStream = stream;
-    for (const track of stream.getAudioTracks()) track.addEventListener("ended", () => linkLost(call));
+    applyMic(call);
+    for (const track of stream.getAudioTracks()) {
+      const changed = () => { if (currentCall === call) { applyMic(call); show(call); } };
+      track.addEventListener("mute", changed);
+      track.addEventListener("unmute", changed);
+      track.addEventListener("ended", () => linkLost(call));
+    }
     measureLevel("mic", stream);
     void refreshSoundOutputs();
     return stream;
@@ -1619,7 +1629,7 @@ export function sendTyped(call, record, row) {
 /** A modifier can still become a chord. Buffer its audio, but accept the turn only after solo release. */
 export function beginTalking({ awaitSoloRelease = false } = {}) {
   const call = currentCall;
-  if (!call?.mic.ptt || call.link !== "live" || call.mic.held || call.mic.userMuted) return false;
+  if (!call?.mic.ptt || call.mic.switching || call.link !== "live" || call.mic.held || call.mic.userMuted) return false;
   if (!send(call, { type: EVENT.clearInput })) return false;
   if (!awaitSoloRelease) accept(call, newTurn(call, "ptt"));
   Object.assign(call.mic, { held: true, heldAt: performance.now(), awaitingSoloRelease: awaitSoloRelease });

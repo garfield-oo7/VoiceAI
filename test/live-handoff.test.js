@@ -139,7 +139,7 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
       }
       return Response.json({ value: "mock" });
     }
-    if (String(url).includes("end-call") || String(url).includes("call/end")) return Response.json({});
+    if (String(url).endsWith("session/end")) return Response.json({});
     if (String(url) === "api/lookup") {
       lookups.push(JSON.parse(init.body));
       return Response.json({ answer: "Open today", sources: [{ title: "Opening hours", url: "https://example.org/hours" }] });
@@ -243,7 +243,8 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   // Same synced frontend, same browser storage, authenticated as a Site visitor.
   principal = "visitor";
   await auth.gate();
-  await t.test("Site holds the pointer and keyboard with Tap saved, and gates rapid mode changes", async () => {
+  await t.test("Site holds the pointer and keyboard with Tap saved, and gates rapid mode changes", async t => {
+    t.after(() => { delayGrant?.resolve(); delayGrant = null; call.stopCall(); });
     settings.connectSettings({ changed: call.applySettings });
     window.document = document;
     document.closest = () => null;

@@ -672,3 +672,6 @@ button.voice-orb:active { transform: scale(.97); }
 .book-open { align-self: flex-start; margin-top: .15rem; padding: .4rem .85rem; border-radius: 999px; background: var(--mint); color: var(--send-ink); font-size: .82rem; font-weight: 700; text-decoration: none; }
 .book-open:hover { background: var(--send-hover); }
 .book-open[hidden] { display: none; }
+
+.talk-controls { display: flex; flex-wrap: wrap; gap: .3rem .7rem; align-items: center; font-size: .85rem; }
+#talk-options button { width: auto; white-space: nowrap; }

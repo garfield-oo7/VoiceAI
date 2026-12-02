@@ -95,9 +95,33 @@ export const selectedTier = setupVoiceOptions(document.querySelector("#tier-opti
 export const selectedPace = setupVoiceOptions(document.querySelector("#pace-options"), "pace", {
   "0.85": "Relaxed (0.85)", "1": "Normal (1.0)",
 }, "0.85");
-export const selectedTalkMode = setupVoiceOptions(document.querySelector("#talk-options"), "talkMode", {
-  handsFree: "Hands-free", pushToTalk: "Push to talk",
-}, "handsFree");
+let talkMode = "handsFree";
+try { if (localStorage.getItem("sidekick.talkMode") === "pushToTalk") talkMode = "pushToTalk"; } catch {}
+const talkGroups = new Set();
+export function attachTalkMode(group, signal) {
+  const buttons = [];
+  talkGroups.add(buttons);
+  signal?.addEventListener("abort", () => talkGroups.delete(buttons), { once: true });
+  for (const [value, label] of [["handsFree", "Hands-free"], ["pushToTalk", "Push to talk"]]) {
+    const button = group.ownerDocument.createElement("button");
+    button.type = "button";
+    button.value = value;
+    button.textContent = label;
+    button.setAttribute("aria-pressed", String(value === talkMode));
+    button.addEventListener("click", () => {
+      if (talkMode === value) return;
+      talkMode = value;
+      for (const group of talkGroups) {
+        for (const option of group) option.setAttribute("aria-pressed", String(option.value === value));
+      }
+      try { localStorage.setItem("sidekick.talkMode", value); } catch {}
+      changed();
+    }, { signal });
+    buttons.push(button);
+    group.append(button);
+  }
+}
+attachTalkMode(document.querySelector("#talk-options"));
 allowInterrupt.addEventListener("change", () => {
   try { localStorage.setItem("sidekick.allowInterrupt", String(allowInterrupt.checked)); } catch {}
   changed();
@@ -188,7 +212,7 @@ export function selectedOptions(visual = false) {
     language: selectedLanguage(),
     speed: Number(selectedPace()),
     mic: matchMedia("(pointer: coarse)").matches ? "near" : "far",
-    pushToTalk: selectedTalkMode() === "pushToTalk",
+    pushToTalk: talkMode === "pushToTalk",
     allowInterrupt: allowInterrupt.checked,
   }, liveBeta?.checked && signedInAs === "owner" && access.liveBeta === true && !access.voiceRelay, visual);
 }

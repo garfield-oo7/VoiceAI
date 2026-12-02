@@ -23,21 +23,27 @@ export function createOrbPip(api, mount) {
     entry?.win?.close();
   }
 
-  async function open() {
+  async function open({ currentShare } = {}) {
+    if (currentShare && !currentShare()) return;
     if (current) {
-      current.win?.focus();
+      if (!currentShare) current.win?.focus();
       return;
     }
     const entry = current = { lifetime: new AbortController(), win: null, view: null };
     try {
-      const win = await api.requestWindow({ width: 340, height: 240 });
+      const win = await api.requestWindow({ width: 360, height: 360 });
       if (current !== entry) return win.close();
+      if (currentShare && !currentShare()) {
+        current = null;
+        return win.close();
+      }
       entry.win = win;
       win.addEventListener("pagehide", () => {
         if (current === entry) current = null;
         entry.lifetime.abort();
       }, { once: true });
       entry.view = mount(win, entry.lifetime.signal);
+      if (!currentShare) entry.view?.orb?.focus();
     } catch (error) {
       if (current !== entry) return;
       close();
@@ -49,7 +55,7 @@ export function createOrbPip(api, mount) {
 }
 
 /** Create the controls in the new document. The opener keeps the call, draft, theme and screen capture. */
-export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachComposer, toggleMute, end, stopScreen }) {
+export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachTalkMode, attachComposer, toggleMute, end, stopScreen }) {
   const doc = win.document;
   doc.title = "Sidekick";
   doc.documentElement.lang = document.documentElement.lang;
@@ -60,6 +66,8 @@ export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachCo
   doc.body.className = "pinned";
   doc.body.innerHTML = `<main>
     <header><div><strong>Sidekick</strong><span role="status"></span></div></header>
+    <div class="talk-controls" role="group" aria-label="Microphone mode"></div>
+    <span class="mic-status" role="status"></span>
     <div class="captions" aria-label="Conversation" hidden></div>
     <div class="controls"><button type="button" class="mute">Mute</button><button type="button" class="end">End call</button></div>
     <div class="sharing" hidden><span role="status"></span><button type="button">Stop sharing</button></div>
@@ -72,6 +80,7 @@ export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachCo
   mute.addEventListener("click", toggleMute, { signal });
   root.querySelector(".end").addEventListener("click", end, { signal });
   root.querySelector(".sharing button").addEventListener("click", stopScreen, { signal });
+  attachTalkMode(root.querySelector(".talk-controls"), signal);
   attachOrb(orb, signal);
   signal.addEventListener("abort", attachVoiceKeys(win), { once: true });
   attachComposer(root.querySelector("form"), signal);
@@ -104,6 +113,5 @@ export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachCo
   syncCaptions();
   signal.addEventListener("abort", () => observer.disconnect(), { once: true });
   syncPage();
-  orb.focus();
-  return { root, orb, mute, status: root.querySelector("header [role=status]") };
+  return { root, orb, mute, mic: root.querySelector(".mic-status"), status: root.querySelector("header [role=status]") };
 }
