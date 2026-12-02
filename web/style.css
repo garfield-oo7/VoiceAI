@@ -644,7 +644,17 @@ button.voice-orb:active { transform: scale(.97); }
 .turn-frame { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .45rem; }
 .turn-frame img { display: block; width: 6rem; aspect-ratio: 4 / 3; border-radius: .55rem; object-fit: cover; background: var(--raised); }
 /* Captions keep to the words; the transcript shows each frame. */
-.stage[data-in-call] .turn-frame { display: none; }
+.turn-frame { display: grid; grid-template-columns: auto 1fr; width: fit-content; max-width: 100%; align-items: center; gap: .25rem .68rem; margin-top: .8rem; }
+.turn-frame .inspect-frame { grid-row: span 2; background: var(--bg); border: 1px solid var(--line); border-radius: .4rem; padding: 0; overflow: hidden; cursor: zoom-in; }
+.turn-frame img { width: 6.8rem; height: 4.2rem; border-radius: 0; object-fit: contain; }
+.turn-frame small { color: var(--muted); font-size: .79rem; }
+.turn-frame .share-library { justify-self: start; min-height: 27px; }
+#frame-viewer { max-width: min(94vw, 75rem); border: 1px solid var(--line); border-radius: .8rem; background: var(--bg); color: var(--ink); padding: .9rem; }
+#frame-viewer form { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: .8rem; }
+#frame-viewer button { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: .4rem; padding: .4rem .8rem; }
+#frame-viewer img { max-width: 100%; max-height: 75dvh; object-fit: contain; display: block; }
+#frame-viewer::backdrop { background: var(--backdrop); }
+
 .share-library { min-height: 32px; padding: .25rem .7rem; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink); font-size: .76rem; font-weight: 600; }
 .share-library:hover:not(:disabled) { background: var(--raised); }
 .share-library:disabled { color: var(--muted); cursor: default; }

@@ -134,14 +134,32 @@ export function addTranscript(role, text, { lines, id, append = false, partial =
 }
 
 /** Show the image used for this turn. Share to Library publishes these same JPEG bytes. */
-export function addFrameThumb(row, image, source) {
+export function addFrameThumb(row, image, source, kind = "sent") {
   if (!row || row.querySelector(".turn-frame")) return;
   const frame = document.createElement("div");
   frame.className = "turn-frame";
+  const caption = document.createElement("small");
+  caption.textContent = kind === "unavailable" ? "No picture for this question" : kind === "reused" ? "Screen unchanged · same image" :
+    kind === "screenshot" ? "Screenshot sent with this question" : source === "screen" ? "Screen image sent with this question" : "Camera image sent with this question";
+  if (!image) {
+    frame.append(caption);
+    row.append(frame);
+    return;
+  }
   const thumb = document.createElement("img");
   thumb.src = image;
   thumb.alt = "What Sidekick saw";
-  frame.append(thumb, shareButton(() => ({ image, source, kind: "look", prompt: row.querySelector("p")?.textContent.slice(0, 500) })));
+  const inspect = document.createElement("button");
+  inspect.type = "button";
+  inspect.className = "inspect-frame";
+  inspect.setAttribute("aria-label", "Enlarge image for this question");
+  inspect.append(thumb);
+  inspect.addEventListener("click", () => {
+    const dialog = document.querySelector("#frame-viewer");
+    dialog.querySelector("img").src = image;
+    dialog.showModal();
+  });
+  frame.append(inspect, caption, shareButton(() => ({ image, source, kind: "look", prompt: row.querySelector("p")?.textContent.slice(0, 500) })));
   row.append(frame);
 }
 
