@@ -3,11 +3,13 @@ import assert from "node:assert/strict";
 import { createVideoPip } from "../web/live/video-pip.js";
 
 function statusCard(t) {
-  let player;
+  let player, thumbnail;
   const ctx = {
     measureText: text => ({ width: text.length }),
     createRadialGradient: () => ({ addColorStop() {} }),
-    fillRect() {}, fillText() {}, beginPath() {}, arc() {}, fill() {},
+    fillRect(x, y, width, height) { if (width === 480 && height === 270) thumbnail = null; },
+    drawImage(image) { thumbnail = image.src; },
+    strokeRect() {}, fillText() {}, beginPath() {}, arc() {}, fill() {},
   };
   const canvas = {
     getContext: () => ctx,
@@ -33,6 +35,7 @@ function statusCard(t) {
     body: { append(video) { player = video; } },
     async exitPictureInPicture() { this.pictureInPictureElement = null; },
   };
+  globalThis.Image = class { complete = true; naturalWidth = 40; naturalHeight = 40; };
   globalThis.getComputedStyle = () => ({ getPropertyValue: () => "black" });
   globalThis.MutationObserver = class { observe() {} disconnect() {} };
   globalThis.requestAnimationFrame = () => {};
@@ -40,7 +43,7 @@ function statusCard(t) {
   const pip = createVideoPip(() => status, () => {});
   t.after(() => pip.close());
   pip.prepare();
-  return { pip, get player() { return player; } };
+  return { pip, status, get player() { return player; }, get thumbnail() { return thumbnail; } };
 }
 
 test("dismissing Safari PiP releases its track and prepares the card for the next share", async t => {
@@ -57,4 +60,14 @@ test("dismissing Safari PiP releases its track and prepares the card for the nex
   await card.pip.open();
   assert.notEqual(card.player, first);
   assert.equal(document.pictureInPictureElement, card.player);
+});
+
+test("the next PiP paint clears a rejected screen thumbnail", t => {
+  const card = statusCard(t);
+  card.status.snapshot = { kind: "sent", image: "data:image/jpeg;base64,FIRST" };
+  card.pip.draw();
+  assert.equal(card.thumbnail, card.status.snapshot.image);
+  Object.assign(card.status.snapshot, { kind: "unavailable", image: null });
+  card.pip.draw();
+  assert.equal(card.thumbnail, null);
 });

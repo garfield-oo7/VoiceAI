@@ -35,13 +35,13 @@ export function createVideoPip(read, changed) {
   function draw() {
     if (!player) return;
     const { state, stateLabel, mic, source, snapshot } = read();
+    if (snapshot?.image && image?.src !== snapshot.image) {
+      image = new Image();
+      image.onload = draw;
+      image.src = snapshot.image;
+    } else if (!snapshot?.image && snapshot?.kind !== "pending") image = null;
     if (snapshot !== visual) {
       visual = snapshot;
-      if (snapshot?.image && image?.src !== snapshot.image) {
-        image = new Image();
-        image.onload = draw;
-        image.src = snapshot.image;
-      } else if (!snapshot?.image && snapshot?.kind !== "pending") image = null;
       clearTimeout(flashTimer);
       flash = ["sent", "screenshot"].includes(snapshot?.kind);
       // The one-shot ends a send flash even if no further captions arrive.
