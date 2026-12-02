@@ -183,3 +183,5 @@
 @media (prefers-reduced-motion: reduce) {
   #voice-orb, #voice-orb i { transform: none; }
 }
+
+#retry-float { flex: none; padding: .4rem .75rem; border: 0; border-radius: 1rem; background: var(--mint); color: var(--send-ink); font-weight: 650; }

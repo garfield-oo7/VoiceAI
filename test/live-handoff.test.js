@@ -15,6 +15,7 @@ class Element extends EventTarget {
     this.hidden = true;
     this.textContent = "";
   }
+  get childElementCount() { return this.children.length; }
   get ownerDocument() { return document; }
   getContext() { return { fillRect() {}, drawImage: video => { this.pixels = video.pixels; } }; }
   toDataURL() { return "data:image/jpeg;base64," + this.pixels; }
@@ -638,5 +639,48 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     input.dispatchEvent(new Event("change"));
     await until(() => transport.currentCall?.link === "live");
     assert.ok(await transport.currentCall.screenshot.ready);
+  });
+  await t.test("a refused Safari card offers a visible retry that opens it in one click", async t => {
+    t.mock.method(document, "createElement", tag => {
+      const node = new Element();
+      if (tag === "canvas") {
+        node.captureStream = () => stream(true);
+        node.getContext = () => ({
+          measureText: text => ({ width: text.length }), createRadialGradient: () => ({ addColorStop() {} }),
+          fillRect() {}, beginPath() {}, arc() {}, fill() {}, fillText() {},
+        });
+      }
+      if (tag === "video") {
+        node.readyState = 2;
+        node.webkitSetPresentationMode = mode => {
+          if (refuse) throw new DOMException("Requires a user gesture", "NotAllowedError");
+          node.webkitPresentationMode = mode;
+          node.dispatchEvent(new Event("webkitpresentationmodechanged"));
+        };
+      }
+      return node;
+    });
+    let refuse = true;
+    navigator.userAgent = "Version/18.0 Safari/605.1.15";
+    window.documentPictureInPicture = undefined;
+    document.body = new Element();
+    globalThis.getComputedStyle = () => ({ getPropertyValue: () => "black" });
+    globalThis.MutationObserver = class { observe() {} disconnect() {} };
+    elements.set("#retry-float", new Element());
+    elements.set("#float-status", new Element());
+    const safari = await import("../web/live/stage.js?safari");
+    t.after(() => { safari.closePinnedOrb(); call.stopCall(); camera.stopCapture(); });
+    navigator.mediaDevices.getDisplayMedia = async () => stream(true);
+    element('input[name="camera"]:checked').value = "screen";
+    await camera.chooseScreen();
+    await call.startCall();
+    safari.render(transport.currentCall);
+    const retry = element("#retry-float");
+    await until(() => !retry.hidden);
+    assert.equal(element("#float-status").hidden, true);
+    refuse = false;
+    retry.dispatchEvent(new Event("click"));
+    await until(() => retry.hidden);
+    assert.equal(document.body.children.at(-1).webkitPresentationMode, "picture-in-picture");
   });
 });
