@@ -21,7 +21,13 @@ export function connectStage(actions) {
   attachVoiceKeys(window);
   for (const type of ["status", "sourcechange"]) visualChanges.addEventListener(type, () => renderCapture());
   let picker;
-  visualChanges.addEventListener("screenpicker", ({ detail: share }) => { picker = { call: currentCall, share }; });
+  visualChanges.addEventListener("screenpicker", ({ detail: share }) => {
+    picker = { call: currentCall, share };
+    // Safari keeps activation for its window picker if PiP starts on an already playing video.
+    if (currentCall && videoPip?.ready && !videoPip.active() && /Version\/.*Safari\//.test(navigator.userAgent)) {
+      void videoPip.open().catch(() => {});
+    }
+  });
   visualChanges.addEventListener("screengranted", ({ detail: share }) => {
     const request = picker;
     picker = null;
@@ -38,12 +44,12 @@ export function pinSharedScreen(call, share) {
 const pinButton = document.querySelector("#pin-sidekick");
 const canPin = canPinSidekick(window);
 const floatButton = document.querySelector("#float-status");
-const videoPip = window.documentPictureInPicture ? null : createVideoPip(() => ({
-  state: LABELS[voiceState(currentCall)] || "Ready",
-  mic: document.querySelector("#mic-status").textContent,
-  source: document.querySelector("#capture-source").textContent,
-  snapshot: currentCall?.questionVisual,
-}), () => { floatButton.hidden = !currentCall || videoPip.active(); });
+const videoPip = window.documentPictureInPicture ? null : createVideoPip(() => {
+  const state = voiceState(currentCall);
+  return { state, stateLabel: state === "speaking" ? "Speaking" : LABELS[state] || "Ready",
+    mic: document.querySelector("#mic-status").textContent, source: document.querySelector("#capture-source").textContent,
+    snapshot: currentCall?.questionVisual };
+}, () => { floatButton.hidden = !currentCall || videoPip.active(); });
 let videoCall;
 floatButton.addEventListener("click", () => {
   videoPip.open().catch(() => setStatus("Couldn't float the status card. Try Float status again.", "error"));
@@ -88,6 +94,9 @@ const LABELS = {
 };
 /** The states in which a tap on the orb stops Sidekick (hands-free). */
 const STOPPABLE = new Set(["thinking", "searching", "speaking"]);
+function canStop(call) {
+  return STOPPABLE.has(voiceState(call)) || Boolean(call?.response && !call.response.cancelled);
+}
 const finePointer = matchMedia("(pointer: fine)");
 /** A lookup this long with nothing playing gets a soft earcon, so silence does not read as a dropped call. */
 const SEARCH_CUE_MS = 2_500;
@@ -139,7 +148,7 @@ function renderCapture() {
   document.querySelector("#capture-hint").hidden = !name;
   const stop = document.querySelector("#stop-capture");
   stop.hidden = !camera?.source;
-  stop.textContent = camera?.source === "screen" ? "Stop sharing" : "Turn off camera";
+  stop.textContent = camera?.failed ? "Dismiss" : camera?.opening ? "Cancel" : camera?.source === "screen" ? "Stop sharing" : "Turn off camera";
   videoPip?.draw();
   const sharing = pinned.view?.sharing;
   if (sharing) {
@@ -210,7 +219,7 @@ export function render(call) {
   renderVisual(call);
   if (videoPip && call && call !== videoCall) {
     videoCall = call;
-    videoPip.prepare();
+    try { videoPip.prepare(); } catch (error) { console.warn("Could not prepare floating status.", error); }
   }
   floatButton.hidden = !videoPip || !call || videoPip.active();
   const muted = Boolean(call?.mic.userMuted);
@@ -235,7 +244,7 @@ export function render(call) {
     setLabel(view.mute, muted ? "Unmute microphone" : "Mute microphone");
   }
   const talkAction = muted ? "Unmute microphone" : gesture;
-  const action = !call ? "Start voice" : ptt ? talkAction : STOPPABLE.has(state) ? "Stop Sidekick" : null;
+  const action = !call ? "Start voice" : ptt ? talkAction : canStop(call) ? "Stop Sidekick" : null;
   for (const orb of [voiceOrb, view?.orb]) {
     if (!orb) continue;
     if (ptt && !muted) orb.setAttribute("aria-keyshortcuts", ariaKey(voiceShortcuts.talk));
@@ -466,7 +475,7 @@ function attachTalkButton(button, handsFreeAction, signal) {
 attachTalkButton(callButton, () => hooks.setMuted(!currentCall.mic.userMuted));
 function attachOrb(orb, signal) {
   attachTalkButton(orb, () => {
-    if (STOPPABLE.has(voiceState(currentCall))) hooks.stopSidekick();
+    if (canStop(currentCall)) hooks.stopSidekick();
   }, signal);
 }
 if (voiceOrb) attachOrb(voiceOrb);
