@@ -98,7 +98,7 @@ export const selectedPace = setupVoiceOptions(document.querySelector("#pace-opti
 let talkMode = "handsFree";
 try { if (localStorage.getItem("sidekick.talkMode") === "pushToTalk") talkMode = "pushToTalk"; } catch {}
 const talkGroups = new Set();
-export function attachTalkMode(group, signal) {
+export function attachTalkMode(group, talkControl, signal) {
   const buttons = [];
   talkGroups.add(buttons);
   signal?.addEventListener("abort", () => talkGroups.delete(buttons), { once: true });
@@ -108,7 +108,8 @@ export function attachTalkMode(group, signal) {
     button.value = value;
     button.textContent = label;
     button.setAttribute("aria-pressed", String(value === talkMode));
-    button.addEventListener("click", () => {
+    button.addEventListener("click", event => {
+      if (event.detail > 0) talkControl.focus({ preventScroll: true });
       if (talkMode === value) return;
       talkMode = value;
       for (const group of talkGroups) {
@@ -121,7 +122,7 @@ export function attachTalkMode(group, signal) {
     group.append(button);
   }
 }
-attachTalkMode(document.querySelector("#talk-options"));
+attachTalkMode(document.querySelector("#talk-options"), document.querySelector("#call"));
 allowInterrupt.addEventListener("change", () => {
   try { localStorage.setItem("sidekick.allowInterrupt", String(allowInterrupt.checked)); } catch {}
   changed();

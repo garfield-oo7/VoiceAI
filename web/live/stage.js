@@ -23,10 +23,14 @@ export function connectStage(actions) {
   visualChanges.addEventListener("screengranted", ({ detail: share }) => {
     const request = picker;
     picker = null;
-    if (!canPin || !request?.call || request.share !== share) return;
-    const currentShare = () => request.call === currentCall && share === camera && share.track?.readyState === "live";
-    void pinned.open({ currentShare }).then(() => render(currentCall), error => console.warn("Automatic pin unavailable.", error));
+    if (request?.share === share) pinSharedScreen(request.call, share);
   });
+}
+
+export function pinSharedScreen(call, share) {
+  if (!canPin || !call || share?.source !== "screen") return;
+  const currentShare = () => call === currentCall && share === camera && share.track?.readyState === "live";
+  void pinned.open({ currentShare }).then(() => render(currentCall), error => console.warn("Automatic pin unavailable.", error));
 }
 
 const pinButton = document.querySelector("#pin-sidekick");

@@ -5,7 +5,7 @@ import { renderVoicePill, selectedOptions } from "../settings.js";
 import { amendTurn, chatMemory, openConversation, recordTurn } from "../store.js";
 import { addFrameThumb, addTranscript, clearAnswerChips, removeLiveRow, renderHistory } from "../ui.js";
 import { finishSpeech, followSpeech, heardWords, inboundAudio, listenSpeech, renderSpeech, speechElapsed, speechFor, SPEECH_MS_PER_TOKEN } from "./speech.js";
-import { cue, measureLevel, remoteLevel, render, setStatus, startLevels, stopLevels, streamLevel } from "./stage.js";
+import { cue, measureLevel, pinSharedScreen, remoteLevel, render, setStatus, startLevels, stopLevels, streamLevel } from "./stage.js";
 import { applyMic } from "./microphone.js";
 import { imageBudget, ScreenItem } from "./screen.js";
 import { LIVE_MODEL, LiveSession } from "./live-session.js";
@@ -144,11 +144,10 @@ function sendFrame(call, turn) {
     } else {
       call.screenItem.clear();
     }
-    if (sameSource) {
-      call.questionVisual = { turnId: turn.id, attempt: frame.attempt, source: frame.screenshot || frame.revision,
-        ...sent, kind: !sent ? "unavailable" : frame.screenshot ? "screenshot" : sent.kind,
-        image: sent ? frame.image : null };
-    }
+    call.questionVisual = sent
+      ? { ...sent, turnId: turn.id, attempt: frame.attempt, source: frame.screenshot || frame.revision,
+          kind: frame.screenshot ? "screenshot" : sent.kind, image: frame.image }
+      : { kind: "unavailable", turnId: turn.id };
   } else {
     call.screenItem.clear();
     if (frame.image) sent = sendConversationItem(call, "user", [{ type: ITEM.image, image_url: frame.image }]);
@@ -240,7 +239,6 @@ function accept(call, turn) {
   if (call.heard === turn) call.heard = null;
   call.notice = null;
   if (call.turn === turn) return;
-  call.questionVisual = null;
   supersede(call, call.turn);
   // A finished turn's reply can still be playing, so this runs whatever phase the old turn is in.
   interrupt(call);
@@ -406,7 +404,8 @@ function maybeRespond(call, backend) {
   if (!unfinished(turn) || !turn.owes || call.response || call.heard) return;
   if ([...turn.tools.values()].some(({ state }) => state === "running")) return;
   if ((turn.origin === "voice" || turn.origin === "ptt" || turn.origin === "typed") && !turn.frameSent) {
-    if (hasVisualSource(call) && !sendFrame(call, turn)) {
+    call.questionVisual = null;
+    if ((turn.frame?.source === "screen" || hasVisualSource(call)) && !sendFrame(call, turn)) {
       if (turn.frame.source === "screen" && turn.frame.preview === camera && turn.frame.revision === camera?.revision) {
         call.questionVisual = { kind: "pending", turnId: turn.id };
       }
@@ -1130,6 +1129,7 @@ export async function startCall() {
     interview: { spoken: 0, summarized: false, refusedAt: Infinity },
   };
   setCurrentCall(call);
+  pinSharedScreen(call, camera);
   renderHistory();
   show(call);
   renderVoicePill();

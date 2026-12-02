@@ -95,7 +95,7 @@ export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachTa
   mute.addEventListener("click", toggleMute, { signal });
   root.querySelector(".end").addEventListener("click", end, { signal });
   root.querySelector(".sharing button").addEventListener("click", stopScreen, { signal });
-  attachTalkMode(root.querySelector(".talk-controls"), signal);
+  attachTalkMode(root.querySelector(".talk-controls"), orb, signal);
   attachOrb(orb, signal);
   signal.addEventListener("abort", attachVoiceKeys(win), { once: true });
   attachComposer(root.querySelector("form"), signal);
