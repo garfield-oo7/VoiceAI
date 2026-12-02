@@ -394,10 +394,9 @@ h1, h2, h3, p { margin: 0; }
 .stage:has(> .welcome:not([hidden])) > .welcome { flex: 0 1 auto; margin-bottom: auto; padding-top: .9rem; }
 .stage:has(> .welcome[hidden]) > .voice-orb { width: clamp(3rem, 9dvh, 4.5rem); margin-block: .6rem .2rem; }
 [data-voice-state="idle"] .stage:has(> .welcome[hidden]) > .voice-orb { display: none; }
-/* During a call the last two turns appear under the orb. */
-.stage[data-in-call] .transcript-panel { display: flex; flex: 0 1 auto; flex-direction: column; }
-/* With captions, the orb grows and sits in the middle of the space above them. */
-.stage[data-in-call]:has(> .welcome[hidden]) > .voice-orb { width: clamp(4.5rem, 17dvh, 9rem); margin: auto 0; }
+
+/* Leave room beneath the orb to read and scroll the live conversation. */
+.stage[data-in-call]:has(> .welcome[hidden]) > .voice-orb { width: clamp(4.5rem, 13dvh, 7rem); margin: .4rem 0; }
 /* With the camera preview open the orb gives the captions its room. */
 .camera-panel:not([hidden]) ~ .stage[data-in-call]:has(> .welcome[hidden]) > .voice-orb { width: clamp(3.5rem, 11dvh, 6rem); }
 /* On a short screen the captions keep the room: the orb stays small (camera open or not, so this rule must outrank the
@@ -411,13 +410,11 @@ h1, h2, h3, p { margin: 0; }
   .stage[data-in-call] { position: relative; }
   .camera-panel:not([hidden]) ~ .stage[data-in-call]:has(> .welcome[hidden]) > .voice-orb { position: absolute; top: .2rem; right: max(1rem, env(safe-area-inset-right)); width: 2.25rem; margin: 0; }
   .camera-panel:not([hidden]) ~ .stage[data-in-call] #transcript > li > p { font-size: 1rem; }
-  .camera-panel:not([hidden]) ~ .stage[data-in-call] #transcript > li:not(:last-child) { display: none; }
   .camera-panel:not([hidden]) ~ .stage[data-in-call] .transcript-panel { flex: 1 1 auto; padding-right: 4rem; }
   .camera-panel:has(~ .stage[data-in-call]) { margin-block: .15rem .25rem; padding: .4rem; }
   .camera-panel:has(~ .stage[data-in-call]) .viewfinder { min-height: 3.5rem; height: 3.5rem; }
 }
-.stage[data-in-call] #transcript { margin-top: auto; gap: .9rem; padding-bottom: .5rem; }
-.stage[data-in-call] #transcript > li:not(:nth-last-child(-n + 2)) { display: none; }
+.stage[data-in-call] #transcript { gap: .9rem; padding-bottom: .5rem; }
 .stage[data-in-call] #transcript > li > p { font-size: 1.12rem; }
 #transcript li[data-live] p { color: var(--muted); }
 

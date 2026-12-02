@@ -32,7 +32,7 @@ export function createOrbPip(api, mount) {
     }
     const entry = current = { currentShare, lifetime: new AbortController(), win: null, view: null };
     try {
-      const win = await api.requestWindow({ width: 360, height: 360 });
+      const win = await api.requestWindow({ width: 380, height: 480 });
       if (current !== entry) return win.close();
       if (currentShare && !currentShare()) {
         current = null;
@@ -66,14 +66,15 @@ export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachTa
   doc.head.append(sheet);
   doc.body.className = "pinned";
   doc.body.innerHTML = `<main>
-    <header><div><strong>Sidekick</strong><span role="status"></span></div></header>
+    <header><div class="identity"><strong>Sidekick</strong><span class="call-status" role="status"></span></div>
+      <div class="controls"><button type="button" class="mute">Mute</button><button type="button" class="end">End call</button></div>
+    </header>
     <div class="talk-controls" role="group" aria-label="Microphone mode"></div>
     <span class="mic-status" role="status"></span>
-    <div class="captions" aria-label="Conversation" hidden></div>
-    <div class="controls"><button type="button" class="mute">Mute</button><button type="button" class="end">End call</button></div>
-    <div class="question-visual" hidden><img alt="Snapshot sent with your question"><span role="status"></span></div>
     <div class="talk-hint" hidden></div>
     <div class="sharing" hidden><span role="status"></span><button type="button">Stop sharing</button></div>
+    <div class="question-visual" hidden><img alt="Snapshot used for your question"><span role="status"></span></div>
+    <ol class="captions" aria-label="Conversation" tabindex="0"></ol>
     <form><textarea rows="1" aria-label="Message" placeholder="Ask Sidekick"></textarea><button type="submit">Send</button></form>
   </main>`;
   const root = doc.querySelector("main");
@@ -103,12 +104,23 @@ export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachTa
   const transcript = document.querySelector("#transcript");
   const captions = root.querySelector(".captions");
   function syncCaptions() {
-    const rows = transcript.querySelectorAll(":scope > li:nth-last-child(-n + 2)");
-    captions.textContent = Array.from(rows, row =>
-      row.querySelector(".speaker-label").textContent + ": " + row.querySelector("p").textContent
-    ).join("\n");
-    captions.hidden = !rows.length;
-    captions.scrollTop = captions.scrollHeight;
+    const follow = captions.scrollHeight - captions.clientHeight - captions.scrollTop < 32;
+    const rows = transcript.querySelectorAll(":scope > li:nth-last-child(-n + 24)");
+    for (const [index, row] of rows.entries()) {
+      let caption = captions.children[index];
+      if (!caption) {
+        caption = doc.createElement("li");
+        caption.append(doc.createElement("strong"), doc.createElement("p"));
+        captions.append(caption);
+      }
+      caption.dataset.role = row.dataset.role;
+      const speaker = row.querySelector(".speaker-label").textContent;
+      const text = row.querySelector("p").textContent;
+      if (caption.firstChild.textContent !== speaker) caption.firstChild.textContent = speaker;
+      if (caption.lastChild.textContent !== text) caption.lastChild.textContent = text;
+    }
+    while (captions.children.length > rows.length) captions.lastChild.remove();
+    if (follow) captions.scrollTop = captions.scrollHeight;
   }
   const captionObserver = new MutationObserver(syncCaptions);
   captionObserver.observe(transcript, { subtree: true, childList: true, characterData: true });

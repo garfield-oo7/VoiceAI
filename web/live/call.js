@@ -147,7 +147,7 @@ function sendFrame(call, turn) {
     if (sameSource) {
       call.questionVisual = { turnId: turn.id, attempt: frame.attempt, source: frame.screenshot || frame.revision,
         ...sent, kind: !sent ? "unavailable" : frame.screenshot ? "screenshot" : sent.kind,
-        image: sent && sent.kind !== "reused" ? frame.image : null };
+        image: sent ? frame.image : null };
     }
   } else {
     call.screenItem.clear();
@@ -406,7 +406,12 @@ function maybeRespond(call, backend) {
   if (!unfinished(turn) || !turn.owes || call.response || call.heard) return;
   if ([...turn.tools.values()].some(({ state }) => state === "running")) return;
   if ((turn.origin === "voice" || turn.origin === "ptt" || turn.origin === "typed") && !turn.frameSent) {
-    if (hasVisualSource(call) && !sendFrame(call, turn)) return;
+    if (hasVisualSource(call) && !sendFrame(call, turn)) {
+      if (turn.frame.source === "screen" && turn.frame.preview === camera && turn.frame.revision === camera?.revision) {
+        call.questionVisual = { kind: "pending", turnId: turn.id };
+      }
+      return;
+    }
     turn.frame = null;
     turn.frameSent = true;
   }
