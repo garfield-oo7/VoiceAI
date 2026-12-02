@@ -179,7 +179,7 @@ const composer = document.querySelector("#composer");
 typeToggle.addEventListener("click", () => {
   composer.hidden = !composer.hidden;
   typeToggle.setAttribute("aria-expanded", String(!composer.hidden));
-  typeToggle.textContent = composer.hidden ? "Type instead" : "Close keyboard";
+  typeToggle.textContent = composer.hidden ? "Type instead" : "Hide text box";
   if (!composer.hidden) message.focus();
 });
 if (hidden.has("library")) {

@@ -50,7 +50,7 @@ const canPin = canPinSidekick(window);
 const floatButton = document.querySelector("#float-status");
 const videoPip = window.documentPictureInPicture ? null : createVideoPip(() => {
   const state = voiceState(currentCall);
-  return { state, stateLabel: state === "speaking" ? "Speaking" : LABELS[state] || "Ready",
+  return { state, stateLabel: state === "speaking" ? "Speaking" : state === "listening" && micStatus(currentCall) === "open" ? "Listening" : LABELS[state] || "Ready",
     mic: document.querySelector("#mic-status").textContent, source: document.querySelector("#capture-source").textContent,
     snapshot: currentCall?.questionVisual };
 }, () => { floatButton.hidden = !currentCall || videoPip.active(); });
@@ -281,11 +281,16 @@ export function render(call) {
     view.mute.textContent = muted ? "Unmute" : "Mute";
     setLabel(view.mute, muted ? "Unmute microphone" : "Mute microphone");
   }
+  const toggleMic = call?.link === "live" && !call.mic.switching && !ptt;
+  const micAction = muted ? "Unmute microphone" : "Mute microphone";
+  const talkAction = muted ? micAction : gesture;
+  const action = !call ? "Start voice" : orbTalk ? talkAction : stoppable ? "Stop Sidekick" : toggleMic ? micAction : null;
   const orbLabel = document.querySelector("#orb-label");
-  const orbText = !call ? "Call Sidekick" : orbTalk ? (muted ? "Unmute" : gesture) : "";
+  let orbText = "";
+  if (!call) orbText = "Call Sidekick";
+  else if (orbTalk) orbText = muted ? "Unmute" : gesture;
+  else if (toggleMic && !stoppable) orbText = muted ? "Unmute mic" : "Mute mic";
   if (orbLabel.textContent !== orbText) orbLabel.textContent = orbText;
-  const talkAction = muted ? "Unmute microphone" : gesture;
-  const action = !call ? "Start voice" : orbTalk ? talkAction : canStop(call) ? "Stop Sidekick" : null;
   for (const orb of [voiceOrb, view?.orb]) {
     if (!orb) continue;
     if (orbTalk && !muted) orb.setAttribute("aria-keyshortcuts", ariaKey(voiceShortcuts.talk));
@@ -517,6 +522,7 @@ attachTalkButton(callButton, () => hooks.setMuted(!currentCall.mic.userMuted));
 function attachOrb(orb, signal) {
   attachTalkButton(orb, () => {
     if (canStop(currentCall)) hooks.stopSidekick();
+    else if (currentCall.link === "live" && !currentCall.mic.switching) hooks.setMuted(!currentCall.mic.userMuted);
   }, signal);
 }
 if (voiceOrb) attachOrb(voiceOrb);
