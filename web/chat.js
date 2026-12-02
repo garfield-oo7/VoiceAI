@@ -303,10 +303,6 @@ export async function sendText(text) {
       return;
     }
     if (call) sendVoiceContext(call, turn);
-    if (photo) {
-      flashShutter();
-      addFrameThumb(row, photo, source);
-    }
     if (book?.needsLook) {
       setTextStatus("Looking at what you shared…", "connecting");
       try {
@@ -350,6 +346,10 @@ export async function sendText(text) {
     const result = await response.json();
     if (!response.ok || !result.text) throw new Error(result.error || "Sidekick could not reply. Try again.");
     if (textRequest !== request) return;
+    if (photo) {
+      flashShutter();
+      addFrameThumb(row, photo, source);
+    }
     if (result.memory && photo) void addMemory({ ...result.memory, image: photo }, source);
     if (result.book && conversation.book?.id === result.book.id) conversation.book = null;
     addTranscript("assistant", result.text, result);

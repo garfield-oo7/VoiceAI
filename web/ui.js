@@ -1,3 +1,4 @@
+import { canShareScreen } from "./camera.js";
 import { api } from "./auth.js";
 import { uploadLibraryImage } from "./library.js";
 import { API, BRAND } from "./shared.js";
@@ -54,9 +55,33 @@ export function connectUi({ answer, resetConversation }) {
   Object.assign(hooks, { answer, resetConversation });
 }
 
+const latest = document.querySelector("#latest");
+let followLatest = true;
+latest.addEventListener("click", () => {
+  followLatest = true;
+  latest.hidden = true;
+  transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
+  transcriptPanel.focus({ preventScroll: true });
+});
+transcriptPanel.addEventListener("scroll", () => {
+  if (transcriptPanel.clientHeight) {
+    followLatest = transcriptPanel.scrollHeight - transcriptPanel.scrollTop - transcriptPanel.clientHeight < 48;
+    latest.hidden = followLatest;
+  }
+});
+if (typeof ResizeObserver === "function") {
+  const resize = new ResizeObserver(() => {
+    if (followLatest && transcriptPanel.clientHeight) transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
+  });
+  resize.observe(transcript);
+  resize.observe(transcriptPanel);
+}
+
 export function renderTranscriptState() {
   transcriptPanel.hidden = !transcript.childElementCount;
   welcome.hidden = !transcriptPanel.hidden;
+  if (transcriptPanel.hidden) followLatest = true;
+  latest.hidden = followLatest;
 }
 
 function transcriptRow(role) {
@@ -80,6 +105,7 @@ function recordedRow(turn) {
 
 /** Show a conversation's recorded turns in the chat, as after a reload or Continue. */
 export function showConversation(session) {
+  followLatest = true;
   transcript.replaceChildren(...(session?.turns ?? []).map(recordedRow));
   renderTranscriptState();
   transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
@@ -115,8 +141,6 @@ function sourceList(sources) {
 export function addTranscript(role, text, { lines, id, append = false, partial = false, ...details } = {}) {
   let line = lines?.get(id);
   if (typeof text !== "string" || (!text.trim() && !(line && append))) return;
-  const followTranscript = role === "user" && !lines ||
-    transcriptPanel.scrollHeight - transcriptPanel.scrollTop - transcriptPanel.clientHeight < 48;
   if (!line) {
     const entry = transcriptRow(role);
     line = entry.line;
@@ -129,19 +153,37 @@ export function addTranscript(role, text, { lines, id, append = false, partial =
   if (!append && !partial) announcer.textContent = `${role === "user" ? "You" : BRAND}: ${text}`;
   line.after(...turnDetails(details, { live: true }));
   renderTranscriptState();
-  if (followTranscript) transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
+  if (followLatest) transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
   return line.parentElement;
 }
 
 /** Show the image used for this turn. Share to Library publishes these same JPEG bytes. */
-export function addFrameThumb(row, image, source) {
+export function addFrameThumb(row, image, source, kind = "sent") {
   if (!row || row.querySelector(".turn-frame")) return;
   const frame = document.createElement("div");
   frame.className = "turn-frame";
+  const caption = document.createElement("small");
+  caption.textContent = kind === "unavailable" ? "No picture for this question" : kind === "reused" ? "Screen unchanged · same image" :
+    kind === "screenshot" ? "Screenshot sent with this question" : source === "screen" ? "Screen image sent with this question" : "Camera image sent with this question";
+  if (!image) {
+    frame.append(caption);
+    row.append(frame);
+    return;
+  }
   const thumb = document.createElement("img");
   thumb.src = image;
   thumb.alt = "What Sidekick saw";
-  frame.append(thumb, shareButton(() => ({ image, source, kind: "look", prompt: row.querySelector("p")?.textContent.slice(0, 500) })));
+  const inspect = document.createElement("button");
+  inspect.type = "button";
+  inspect.className = "inspect-frame";
+  inspect.setAttribute("aria-label", "Enlarge image for this question");
+  inspect.append(thumb);
+  inspect.addEventListener("click", () => {
+    const dialog = document.querySelector("#frame-viewer");
+    dialog.querySelector("img").src = image;
+    dialog.showModal();
+  });
+  frame.append(inspect, caption, shareButton(() => ({ image, source, kind: "look", prompt: row.querySelector("p")?.textContent.slice(0, 500) })));
   row.append(frame);
 }
 
@@ -176,9 +218,8 @@ export function renderCallView() {
   const live = Boolean(currentCall);
   if (stage.hasAttribute("data-in-call") !== live) {
     stage.toggleAttribute("data-in-call", live);
-    requestAnimationFrame(() => { transcriptPanel.scrollTop = transcriptPanel.scrollHeight; });
   }
-  callSharing.hidden = !live;
+  callSharing.hidden = !live && canShareScreen;
   const screenshotMessage = currentCall?.screenshotMessage || "";
   if (screenshotStatus.textContent !== screenshotMessage) screenshotStatus.textContent = screenshotMessage;
 }
@@ -399,7 +440,9 @@ export function syncHistoryView() {
   pastChat.hidden = !session;
   cameraScreen.inert = Boolean(session);
   if (session) {
-    pastChatTitle.textContent = session.title || "Conversation";
+    const opening = session.turns.find(turn => turn.role === "user")?.text;
+    pastChatTitle.textContent = session.title && opening?.startsWith(session.title)
+      ? opening.split("\n", 1)[0] : session.title || "Conversation";
     pastChatDate.textContent = sessionDate(session);
     pastChatDate.dateTime = new Date(session.startedAt).toISOString();
     pastChatEmpty.hidden = session.turns.length > 0;
@@ -409,11 +452,19 @@ export function syncHistoryView() {
   } else if (wasOpen && !chat.hidden) {
     (desktop.matches ? message : openSidebar).focus();
   }
+  const routeHeader = !settingsPanel.hidden ? settingsPanel.querySelector("header")
+    : !library.hidden ? library.querySelector("header")
+    : session ? pastChat.querySelector("header") : document.body;
+  const chip = document.querySelector("#screen-chip");
+  if (chip.parentElement !== routeHeader) routeHeader.append(chip);
   renderHistory();
 }
 
 export function renderHistory() {
   const selected = selectedSession();
+  const heading = document.querySelector("#thread-title");
+  heading.textContent = activeConversation?.turns.find(turn => turn.role === "user")?.text.split("\n", 1)[0] || "New chat";
+  heading.title = heading.textContent;
   historyEmpty.hidden = sessions.length > 0;
   historyList.replaceChildren(...sessions.map((session) => {
     const row = document.createElement("li");

@@ -643,8 +643,6 @@ button.voice-orb:active { transform: scale(.97); }
 
 .turn-frame { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .45rem; }
 .turn-frame img { display: block; width: 6rem; aspect-ratio: 4 / 3; border-radius: .55rem; object-fit: cover; background: var(--raised); }
-/* Captions keep to the words; the transcript shows each frame. */
-.stage[data-in-call] .turn-frame { display: none; }
 .share-library { min-height: 32px; padding: .25rem .7rem; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink); font-size: .76rem; font-weight: 600; }
 .share-library:hover:not(:disabled) { background: var(--raised); }
 .share-library:disabled { color: var(--muted); cursor: default; }
