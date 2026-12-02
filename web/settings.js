@@ -236,8 +236,10 @@ function toggleVoiceMenu(open, restoreFocus = true) {
   voiceMenu.hidden = voiceBackdrop.hidden = !open;
   voiceMenu.setAttribute("aria-modal", String(open && voiceSheet.matches));
   voicePill.setAttribute("aria-expanded", String(open));
-  if (open) (voiceSheet.matches ? voiceMenu : voiceSearch).focus();
-  else if (restoreFocus) voicePill.focus();
+  if (open) {
+    (voiceSheet.matches ? voiceMenu : voiceSearch).focus();
+    if (!voiceSheet.matches) voiceMenu.scrollIntoView({ block: "nearest" });
+  } else if (restoreFocus) voicePill.focus();
 }
 
 voicePill.addEventListener("click", () => toggleVoiceMenu(voiceMenu.hidden));
