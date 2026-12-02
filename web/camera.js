@@ -84,7 +84,7 @@ export function showCameraMessage(message, canStart = false) {
   const enabled = demo || cameraRequested;
   cameraPanel.hidden = !enabled;
   cameraToggle.setAttribute("aria-pressed", String(enabled));
-  const stopLabel = camera?.source === "screen" ? "Stop sharing your screen" : "Turn off camera";
+  const stopLabel = camera?.failed ? "Close preview" : camera?.opening ? "Cancel capture" : camera?.source === "screen" ? "Stop sharing your screen" : "Turn off camera";
   cameraToggle.setAttribute("aria-label", enabled ? stopLabel : "Turn on camera");
   cameraToggle.title = cameraToggle.getAttribute("aria-label");
   cameraToggle.disabled = demo;

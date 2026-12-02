@@ -139,7 +139,7 @@ function renderCapture() {
   document.querySelector("#capture-hint").hidden = !name;
   const stop = document.querySelector("#stop-capture");
   stop.hidden = !camera?.source;
-  stop.textContent = camera?.source === "screen" ? "Stop sharing" : "Turn off camera";
+  stop.textContent = camera?.failed ? "Dismiss" : camera?.opening ? "Cancel" : camera?.source === "screen" ? "Stop sharing" : "Turn off camera";
   videoPip?.draw();
   const sharing = pinned.view?.sharing;
   if (sharing) {
