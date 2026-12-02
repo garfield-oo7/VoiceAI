@@ -97,27 +97,33 @@ function setLabel(button, label) {
 
 const MIC_LABELS = { switching: "Mic closed · switching mode", open: "Mic open", hearing: "Mic open · hearing you",
     muted: "Mic muted", paused: "Mic paused", "hold-to-talk": "Mic closed · hold to talk" };
-const VISUAL_LABELS = { sent: "Snapshot sent with your question", reused: "Screen unchanged",
+const VISUAL_LABELS = { pending: "Preparing snapshot…", sent: "Snapshot sent with your question", reused: "Screen unchanged",
     screenshot: "Attached screenshot sent with your question", unavailable: "No picture for this question" };
 
-function renderInputs(call, tap) {
-  const stateOfMic = call && micStatus(call);
+function renderMic(call, tap) {
+  let stateOfMic = call && micStatus(call);
+  if (stateOfMic === "open" && call.mic.held && meter?.hearing) stateOfMic = "hearing";
   for (const indicator of [document.querySelector("#mic-status"), pinned.view?.mic]) {
     if (!indicator) continue;
     indicator.hidden = !call;
+    indicator.dataset.state = stateOfMic || "";
     const text = stateOfMic === "hold-to-talk" && tap ? "Mic closed · tap to talk" : MIC_LABELS[stateOfMic] || "";
     if (indicator.textContent !== text) indicator.textContent = text;
   }
+}
+
+function renderVisual(call) {
   const visual = call?.questionVisual;
   for (const panel of [document.querySelector("#question-visual"), pinned.view?.visual]) {
     if (!panel) continue;
-    panel.hidden = !visual;
+    const waiting = panel === pinned.view?.visual && camera?.source === "screen" && camera.track && !camera.pause;
+    panel.hidden = !visual && !waiting;
     const thumb = panel.querySelector("img");
     if (visual?.image && thumb.getAttribute("src") !== visual.image) thumb.src = visual.image;
     if (!visual?.image) thumb.removeAttribute("src");
     thumb.hidden = !visual?.image;
     const caption = panel.querySelector("span");
-    const label = VISUAL_LABELS[visual?.kind] || "";
+    const label = VISUAL_LABELS[visual?.kind] || (waiting ? "Waiting for a question" : "");
     if (caption.textContent !== label) caption.textContent = label;
   }
 }
@@ -137,7 +143,7 @@ export function render(call) {
   const gesture = verb + " " + purpose;
   const hint = finePointer.matches ? verb + " " + keyLabel(voiceShortcuts.talk) + " " + purpose : gesture;
   const showHint = ptt && (state === "listening" || (state === "hearing" && tap && call.mic.held));
-  const label = showHint ? hint : state === "listening" ? "Ready" : LABELS[state];
+  const label = showHint ? hint : state === "listening" ? "Ready" : state === "hearing" && ptt ? "Recording…" : LABELS[state];
   const switching = call?.switching || (call?.relinkWanted && call.hybridChange);
   const switchLabel = call?.live && call.link === "live" && !call.live.measured && !call.mic.userMuted
     ? "Mute to switch voice models." : "Switching…";
@@ -160,7 +166,8 @@ export function render(call) {
   status.dataset.speaking = String(state === "speaking");
   retryButton.hidden = !(idle && notice.retry);
 
-  renderInputs(call, tap);
+  renderMic(call, tap);
+  renderVisual(call);
   const muted = Boolean(call?.mic.userMuted);
   callButton.dataset.hold = String(ptt);
   callButton.classList.toggle("live", Boolean(call) && !muted);
@@ -262,11 +269,19 @@ export function startLevels() {
     console.warn("Could not start the voice level meter.", error);
     return;
   }
-  meter = { context, analysers: new Map(), samples: new Float32Array(1024), level: 0, shown: 0, frame: 0, win: window };
+  meter = { context, analysers: new Map(), samples: new Float32Array(1024), level: 0, shown: 0, micAt: -Infinity, hearing: false, frame: 0, win: window };
   meter.tick = () => {
+    const now = performance.now();
     let loudest = 0;
-    for (const analyser of meter.analysers.values()) {
-      loudest = Math.max(loudest, rms(analyser, meter.samples));
+    for (const [name, analyser] of meter.analysers) {
+      const value = rms(analyser, meter.samples);
+      if (name === "mic" && currentCall?.mic.held && value > 0.018) meter.micAt = now;
+      loudest = Math.max(loudest, value);
+    }
+    const hearing = Boolean(currentCall?.mic.held && now - meter.micAt < 300);
+    if (meter.hearing !== hearing) {
+      meter.hearing = hearing;
+      renderMic(currentCall, voiceShortcuts.mode === "tap");
     }
     // -60 dB (silence) to -10 dB (loud speech) maps to 0 to 1; it rises at once and falls over a few frames.
     const level = Math.min(1, Math.max(0, (20 * Math.log10(loudest || 1e-9) + 60) / 50));
