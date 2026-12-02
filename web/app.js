@@ -1,7 +1,7 @@
 import { access, gate, leaving, signOut } from "./auth.js";
 import { setupLibrary } from "./library.js";
 import { BRAND, demo } from "./shared.js";
-import { releaseCamera, stopScreen, showCameraMessage, startCamera, updateCamera, cameraRequested } from "./camera.js";
+import { camera, chooseScreen, releaseCamera, stopScreen, showCameraMessage, startCamera, updateCamera, cameraRequested } from "./camera.js";
 import { activeConversation, chatMemory, closeConversation, connectChatMemory, connectStore, forgetDevice } from "./store.js";
 import {
   addTranscript, connectUi, renderHistory, renderMemories, renderTranscriptState, selectedSession, setSidebar, showChat,
@@ -89,12 +89,13 @@ connectCall({ shareWithCall });
 const screenshotInput = document.querySelector("#screenshot-input");
 let screenshotCallSignal = null;
 screenshotInput.addEventListener("click", () => {
-  if (!currentCall && !demo) void startCall();
   screenshotCallSignal = currentCall?.abort.signal;
 });
 screenshotInput.addEventListener("change", () => {
-  if (!screenshotCallSignal || screenshotCallSignal === currentCall?.abort.signal) {
-    attachScreenshot(currentCall, screenshotInput.files[0]);
+  const file = screenshotInput.files[0];
+  if (file && !demo && screenshotCallSignal === currentCall?.abort.signal) {
+    if (!currentCall) void startCall();
+    attachScreenshot(currentCall, file);
   }
   screenshotInput.value = "";
   screenshotCallSignal = null;
@@ -155,9 +156,12 @@ newChat.addEventListener("click", () => {
   if (!chat.hidden && pastChat.hidden) message.focus();
 });
 
-document.querySelector("#share-screen").addEventListener("click", () => {
-  if (!demo && !currentCall) void startCall();
-}, { capture: true });
+document.querySelector("#share-screen").addEventListener("click", async () => {
+  if (demo) return;
+  const idle = !currentCall;
+  const share = await chooseScreen();
+  if (idle && !currentCall && share && share === camera) void startCall();
+});
 const previewToggle = document.querySelector("#show-preview");
 const preview = document.querySelector("#preview-pop");
 function togglePreview(open) {
