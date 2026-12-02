@@ -214,3 +214,5 @@
   .desk-header:has(#stop-capture:not([hidden])) #capture-source { flex-basis: 100%; }
   .desk-header #stop-capture { margin-left: 0; }
 }
+
+.past-chat-header h1 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }

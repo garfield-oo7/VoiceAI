@@ -415,7 +415,9 @@ export function syncHistoryView() {
   pastChat.hidden = !session;
   cameraScreen.inert = Boolean(session);
   if (session) {
-    pastChatTitle.textContent = session.title || "Conversation";
+    const opening = session.turns.find(turn => turn.role === "user")?.text;
+    pastChatTitle.textContent = session.title && opening?.startsWith(session.title)
+      ? opening.split("\n", 1)[0] : session.title || "Conversation";
     pastChatDate.textContent = sessionDate(session);
     pastChatDate.dateTime = new Date(session.startedAt).toISOString();
     pastChatEmpty.hidden = session.turns.length > 0;
