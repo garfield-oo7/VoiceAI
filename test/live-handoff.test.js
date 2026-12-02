@@ -30,7 +30,13 @@ class Element extends EventTarget {
   contains(element) { return element === this; }
   before() {}
   after() {}
-  querySelector(s) { return element(s); }
+  querySelector(s) {
+    if (s === ".turn-frame") return this.children.find(child => child.className === "turn-frame");
+    return element(s);
+  }
+  remove() {
+    if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this);
+  }
   querySelectorAll() { return []; }
   getAttribute(k) { return this.attrs.get(k); }
   setAttribute(k, v) { this.attrs.set(k, v); }
@@ -284,9 +290,12 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     const caption = () => panel.querySelector("span").textContent;
     const image = () => panel.querySelector("img").getAttribute("src");
     const frame = pixels => Object.assign(element("#phone-camera"), { readyState: 2, videoWidth: 40, videoHeight: 40, pixels });
+    const rows = [];
     async function ask() {
       const start = peer.channel.sent.length;
-      call.sendTyped(active, store.recordTurn(active.conversation, "user", "What word?"), new Element());
+      const row = new Element();
+      rows.push(row);
+      call.sendTyped(active, store.recordTurn(active.conversation, "user", "What word?"), row);
       await until(() => peer.channel.sent.slice(start).some(e => e.type === "response.create"));
       const events = peer.channel.sent.slice(start);
       peer.event({ type: "response.created", response: { id: "reply" } });
@@ -302,9 +311,12 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     assert.match(caption(), /snapshot sent/i);
     const repeat = await ask();
     assert.equal(caption(), "Screen unchanged");
+    assert.match(rows[1].querySelector(".turn-frame").children[1].textContent, /Screen unchanged/);
     const reused = repeat.find(e => e.item?.role === "system");
     peer.event({ type: "error", error: { event_id: reused.event_id, message: "Rejected reuse" } });
     assert.equal(caption(), "No picture for this question");
+    assert.equal(rows[1].querySelector(".turn-frame").children[0].textContent, caption());
+    assert.match(rows[0].querySelector(".turn-frame").children[1].textContent, /sent with this question/);
     track.label = "Second window";
     track.dispatchEvent(new Event("capturehandlechange"));
     assert.match(element("#screen-status").textContent, /Second window/);
@@ -355,7 +367,7 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     assert.match(element("#capture-source").textContent, /camera disconnected/i);
     assert.ok(panel.hidden);
     assert.equal(panel.querySelector("img").src, undefined);
-    assert.equal(row.querySelector(".turn-frame").children[0].src, jpeg);
+    assert.equal(row.querySelector(".turn-frame").children[0].children[0].src, jpeg);
   });
   await t.test("Start voice requests the orb once for an existing share in the click handler", async t => {
     t.after(() => call.stopCall());
@@ -416,6 +428,23 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
       assert.equal(transport.currentCall, active);
     });
   }
+  await t.test("Stop reply interrupts push to talk without hanging up", async t => {
+    const [handsFree, ptt] = element("#talk-options").children;
+    t.after(() => { call.stopCall(); handsFree.dispatchEvent(new Event("click")); });
+    ptt.dispatchEvent(new Event("click"));
+    await call.startCall();
+    const active = transport.currentCall;
+    const peer = active.peer;
+    const stop = element("#stop-reply");
+    call.sendTyped(active, store.recordTurn(active.conversation, "user", "Explain the agenda."), new Element());
+    peer.event({ type: transport.EVENT.responseCreated, response: { id: "agenda" } });
+    peer.event({ type: transport.EVENT.playbackStarted, response_id: "agenda" });
+    assert.equal(stop.hidden, false);
+    stop.dispatchEvent(new Event("click"));
+    assert.ok(peer.channel.sent.some(e => e.type === transport.EVENT.cancelResponse && e.response_id === "agenda"));
+    assert.equal(transport.currentCall, active);
+    assert.equal(element("#stop-voice").hidden, false);
+  });
   await t.test("pointer mode selection focuses the talk control and keyboard selection keeps focus", () => {
     const [handsFree, ptt] = element("#talk-options").children;
     ptt.focus();
