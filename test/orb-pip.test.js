@@ -104,3 +104,10 @@ test("automatic pin validates the share before request and mount and leaves focu
   assert.equal(fresh.focused, undefined);
   assert.equal(pip.view, fresh);
 });
+
+test("floating captions fit two measured lines with a long final word", async () => {
+  const { fitLines } = await import("../web/live/video-pip.js");
+  const font = { measureText: text => ({ width: Array.from(text).length * 8 }) };
+  assert.deepEqual(fitLines(font, "Which window is visible?", 56, 2), ["Which", "window…"]);
+  assert.deepEqual(fitLines(font, "ABCDEFGHIJKLMNO", 56, 2), ["ABCDEFG", "HIJKLM…"]);
+});

@@ -679,3 +679,6 @@ button.voice-orb:active { transform: scale(.97); }
 #stop-capture { padding: .3rem .65rem; border: 1px solid var(--line); border-radius: 1rem; background: var(--surface); color: var(--ink); }
 #mic-settings { color: var(--ink); }
 body:has(#chat:not([hidden]) #past-chat[hidden]) .screen-chip { display: none; }
+
+#float-status { padding: .38rem .85rem; border: 0; border-radius: 1rem; background: var(--mint); color: var(--send-ink); font-weight: 650; }
+.floating-status-video { position: fixed; left: 0; top: 0; width: 480px; height: 270px; max-width: none; opacity: 0; pointer-events: none; }

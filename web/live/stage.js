@@ -1,3 +1,4 @@
+import { createVideoPip } from "./video-pip.js";
 import { canPinSidekick, createOrbPip, mountOrbView } from "./orb-pip.js";
 import { ariaKey, bindVoiceKeys, keyLabel } from "./shortcuts.js";
 import { camera, captureStatus, stopCapture, visualChanges } from "../camera.js";
@@ -36,6 +37,17 @@ export function pinSharedScreen(call, share) {
 
 const pinButton = document.querySelector("#pin-sidekick");
 const canPin = canPinSidekick(window);
+const floatButton = document.querySelector("#float-status");
+const videoPip = window.documentPictureInPicture ? null : createVideoPip(() => ({
+  state: LABELS[voiceState(currentCall)] || "Ready",
+  mic: document.querySelector("#mic-status").textContent,
+  source: document.querySelector("#capture-source").textContent,
+  snapshot: currentCall?.questionVisual,
+}), () => { floatButton.hidden = !currentCall || videoPip.active(); });
+let videoCall;
+floatButton.addEventListener("click", () => {
+  videoPip.open().catch(() => setStatus("Couldn't float the status card. Try Float status again.", "error"));
+});
 let talkWindow = null;
 const pinned = createOrbPip(window.documentPictureInPicture, (win, signal) => {
   const view = mountOrbView(win, signal, {
@@ -66,6 +78,8 @@ pinButton.addEventListener("click", async () => {
 
 export function closePinnedOrb() {
   pinned.close();
+  videoPip?.close();
+  videoCall = null;
 }
 
 const LABELS = {
@@ -126,6 +140,7 @@ function renderCapture() {
   const stop = document.querySelector("#stop-capture");
   stop.hidden = !camera?.source;
   stop.textContent = camera?.source === "screen" ? "Stop sharing" : "Turn off camera";
+  videoPip?.draw();
   const sharing = pinned.view?.sharing;
   if (sharing) {
     const text = sharing.querySelector("span");
@@ -193,6 +208,11 @@ export function render(call) {
   document.querySelector("#mic-settings").hidden = !call?.mic.echoGuard;
   renderCapture();
   renderVisual(call);
+  if (videoPip && call && call !== videoCall) {
+    videoCall = call;
+    videoPip.prepare();
+  }
+  floatButton.hidden = !videoPip || !call || videoPip.active();
   const muted = Boolean(call?.mic.userMuted);
   callButton.dataset.hold = String(ptt);
   callButton.classList.toggle("live", Boolean(call) && !muted);
