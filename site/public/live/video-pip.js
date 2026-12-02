@@ -81,13 +81,15 @@ export function createVideoPip(read, changed) {
       ctx.lineWidth = flash ? 5 : 1;
       ctx.strokeRect(328, 90, 132, 75);
     }
+    line(thumb ? "Last sent" : snapshot?.kind === "pending" ? "Preparing snapshot…" : "No image sent",
+      thumb ? 328 : 20, 180, thumb ? 132 : 420, 15, "muted", 600);
     const row = document.querySelector("#transcript > li:last-child");
     const caption = row?.querySelector("p")?.textContent.trim();
     if (caption) {
-      line(row.querySelector(".speaker-label").textContent, 20, 193, 440, 16, "mint", 650);
+      line(row.querySelector(".speaker-label").textContent, 20, 201, 440, 16, "mint", 650);
       ctx.font = "500 22px system-ui";
       ctx.fillStyle = color("ink");
-      fitLines(ctx, caption, 440, 2).forEach((text, i) => ctx.fillText(text, 20, 222 + 27 * i));
+      fitLines(ctx, caption, 440, 2).forEach((text, i) => ctx.fillText(text, 20, 229 + 26 * i));
     }
   }
   function active() {

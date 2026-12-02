@@ -88,7 +88,10 @@ connectUi({
 connectCall({ shareWithCall });
 const screenshotInput = document.querySelector("#screenshot-input");
 let screenshotCallSignal = null;
-screenshotInput.addEventListener("click", () => { screenshotCallSignal = currentCall?.abort.signal; });
+screenshotInput.addEventListener("click", () => {
+  if (!currentCall && !demo) void startCall();
+  screenshotCallSignal = currentCall?.abort.signal;
+});
 screenshotInput.addEventListener("change", () => {
   if (!screenshotCallSignal || screenshotCallSignal === currentCall?.abort.signal) {
     attachScreenshot(currentCall, screenshotInput.files[0]);
@@ -152,6 +155,26 @@ newChat.addEventListener("click", () => {
   if (!chat.hidden && pastChat.hidden) message.focus();
 });
 
+document.querySelector("#share-screen").addEventListener("click", () => {
+  if (!demo && !currentCall) void startCall();
+}, { capture: true });
+const previewToggle = document.querySelector("#show-preview");
+const preview = document.querySelector("#preview-pop");
+function togglePreview(open) {
+  preview.hidden = !open;
+  previewToggle.setAttribute("aria-expanded", String(open));
+}
+previewToggle.addEventListener("click", () => togglePreview(preview.hidden));
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && !preview.hidden) {
+    togglePreview(false);
+    previewToggle.focus();
+  }
+});
+document.addEventListener("click", event => {
+  if (!preview.hidden && !preview.contains(event.target) && !previewToggle.contains(event.target)) togglePreview(false);
+});
+
 suggestions.querySelectorAll("button").forEach((button) => {
   button.addEventListener("click", () => {
     if (demo) return;
@@ -180,7 +203,7 @@ const settings = document.querySelector("#settings");
 const settingsLink = document.querySelector("#settings-link");
 settingsLink.addEventListener("click", () => setSidebar(false));
 // Safari asks to close a floating video even for a same-page anchor navigation.
-for (const link of document.querySelectorAll('a[href="#settings"], #settings a[href="#chat"]')) {
+for (const link of document.querySelectorAll('a[href="#settings"], a[href="#chat"], a[href="#library"]')) {
   link.addEventListener("click", event => {
     if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
