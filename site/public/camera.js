@@ -203,6 +203,7 @@ export async function updateCamera(retry = false) {
       if (camera !== preview) return;
       preview.opening = false;
       preview.failed = true;
+      visualChanges.dispatchEvent(new Event("sourcechange"));
       showCameraMessage("Camera disconnected. Tap to retry.", true);
     });
     const facing = track.getSettings().facingMode;
