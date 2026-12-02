@@ -51,6 +51,11 @@ const FINISHED = new Set(["done", "dropped", "superseded"]);
 const hooks = {};
 export function connectCall({ shareWithCall }) {
   Object.assign(hooks, { shareWithCall });
+  visualChanges.addEventListener("sourcechange", () => {
+    if (!currentCall) return;
+    currentCall.questionVisual = null;
+    render(currentCall);
+  });
   visualChanges.addEventListener("change", () => {
     if (currentCall && (currentCall.asked.liveBeta || wantedOptions().liveBeta)) applySettings();
   });
@@ -90,13 +95,14 @@ export function hasVisualSource(call = currentCall) {
 function captureTurnFrame(call, turn) {
   const budget = imageBudget(call.peer?.sctp?.maxMessageSize);
   const screenshot = call.screenshot;
-  const frame = { source: screenshot ? "screen" : camera?.source, screenshot, preview: camera, attempt: call.attempt };
+  const signal = camera?.source === "screen" ? screenFrameSignal() : null;
+  const frame = { revision: camera?.revision, source: screenshot ? "screen" : camera?.source, screenshot, preview: camera, attempt: call.attempt };
   turn.frame = frame;
   try {
     if (screenshot) {
       frame.pending = screenshot.ready.then(image => image && screenJpeg(image, image.naturalWidth, image.naturalHeight, budget));
     } else if (frame.source === "screen") {
-      frame.signal = screenFrameSignal();
+      frame.signal = signal;
       frame.pending = captureScreenFrame(budget, frame.signal);
     } else {
       frame.image = captureFrame(budget);
@@ -116,7 +122,8 @@ function captureTurnFrame(call, turn) {
 /** Return false while the turn's capture is pending. The caller rechecks turn ownership before asking for a reply. */
 function sendFrame(call, turn) {
   const captured = turn.frame;
-  if (!captured || captured.attempt !== call.attempt || (!captured.screenshot && captured.preview !== camera) ||
+  if (!captured || captured.attempt !== call.attempt ||
+      (captured.source !== "screen" && captured.preview !== camera) ||
       captured.image?.length > imageBudget(call.peer?.sctp?.maxMessageSize)) {
     captureTurnFrame(call, turn);
   }
@@ -124,8 +131,10 @@ function sendFrame(call, turn) {
   if (frame.pending) return false;
   let sent = false;
   if (frame.source === "screen") {
-    const valid = frame.screenshot ? call.screenshot === frame.screenshot : frame.signal && frame.signal === screenFrameSignal();
-    if (valid && frame.image) {
+    const signal = screenFrameSignal();
+    const sameSource = frame.preview === camera && frame.revision === camera?.revision;
+    const valid = frame.screenshot ? call.screenshot === frame.screenshot : frame.signal && frame.signal === signal;
+    if (sameSource && valid && frame.image) {
       sent = call.screenItem.show(frame.image, frame.signal);
       if (sent && frame.screenshot) {
         call.screenshot = null;
@@ -134,6 +143,11 @@ function sendFrame(call, turn) {
       }
     } else {
       call.screenItem.clear();
+    }
+    if (sameSource) {
+      call.questionVisual = { turnId: turn.id, attempt: frame.attempt, source: frame.screenshot || frame.revision,
+        ...sent, kind: !sent ? "unavailable" : frame.screenshot ? "screenshot" : sent.kind,
+        image: sent && sent.kind !== "reused" ? frame.image : null };
     }
   } else {
     call.screenItem.clear();
@@ -226,6 +240,7 @@ function accept(call, turn) {
   if (call.heard === turn) call.heard = null;
   call.notice = null;
   if (call.turn === turn) return;
+  call.questionVisual = null;
   supersede(call, call.turn);
   // A finished turn's reply can still be playing, so this runs whatever phase the old turn is in.
   interrupt(call);
@@ -912,6 +927,12 @@ function handleEvent(call, event) {
       break;
     case EVENT.error: {
       const error = event.error;
+      const result = call.questionVisual;
+      if (error?.event_id && result?.attempt === call.attempt &&
+          (result.eventId === error.event_id || result.itemId === error.event_id)) {
+        result.kind = "unavailable";
+        result.image = null;
+      }
       call.screenItem.forget(error?.event_id);
       // Our own cancel can race the response's end; that is not worth showing.
       if (error?.code === "response_cancel_not_active") break;
@@ -935,6 +956,7 @@ export function stopCall(message = "Stopped", state = "idle", { retry = false } 
   if (!call) return;
   const live = call.live;
   const { channel, peer } = call;
+  call.questionVisual = null;
   setCurrentCall(null);
   if (live) {
     settleLiveCaptions(call, live, true);
@@ -1491,7 +1513,7 @@ function unlink(call, { lost = false, suspend = false } = {}) {
   }
   drop(call, call.heard);
   Object.assign(call, {
-    relinkWanted: false, link: "reconnecting", peer: null, channel: null, sender: null, response: null, output: null,
+    questionVisual: null, relinkWanted: false, link: "reconnecting", peer: null, channel: null, sender: null, response: null, output: null,
     heard: null, notice: null, updating: null, items: new Map(), cancelled: new Set(), commits: [],
   });
   if (closeOnSuspend) {
@@ -1529,6 +1551,7 @@ function takeOptions(call) {
  * interview resent. A newer relink, a suspend or the end of the call supersedes this one (`call.attempt`).
  */
 async function relink(call, { lost = false } = {}) {
+  call.questionVisual = null;
   call.settingsReconnect = !lost;
   if (!lost && (call.asked.liveBeta || wantedOptions(call).liveBeta)) {
     call.switching = true;

@@ -158,3 +158,20 @@ test("a Command chord with a missing letter keyup leaves the next shortcut avail
   assert.ok(k.down("Space"));
   assert.ok(k.call.mic.held);
 });
+
+test("a modifier pressed before a round trip through Hands-free never opens the mic", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const k = keyboard({ talk: option });
+  k.call.mic.gesture = 0;
+  k.down("AltRight", { altKey: true });
+  k.call.mic.gesture += 2;
+  t.mock.timers.tick(250);
+  assert.equal(k.call.mic.held, false);
+  k.up("AltRight");
+  assert.deepEqual(k.turns, []);
+  k.down("AltRight", { altKey: true });
+  t.mock.timers.tick(250);
+  assert.ok(k.call.mic.held);
+  k.up("AltRight");
+  assert.deepEqual(k.turns, ["sent"]);
+});

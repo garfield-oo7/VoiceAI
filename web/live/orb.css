@@ -72,3 +72,8 @@
 
 .pinned .talk-controls { display: flex; gap: .25rem; }
 .pinned .talk-controls [aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+
+.question-visual { display: flex; align-items: center; gap: .6rem; font-size: .85rem; }
+.question-visual img { width: 6rem; max-height: 4rem; object-fit: contain; }
+.question-visual[hidden], .question-visual img[hidden] { display: none; }
+.pinned .talk-hint { font-size: .86rem; }

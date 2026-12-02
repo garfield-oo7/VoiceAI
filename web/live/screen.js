@@ -29,16 +29,18 @@ export class ScreenItem {
 
   show(image, signal) {
     if (signal?.aborted) return false;
+    const id = "screen_" + crypto.randomUUID().replaceAll("-", "").slice(0, 24);
     if (this.current?.image === image && this.current.signal === signal) {
-      return this.send({
+      const sent = this.send({
+        event_id: id,
         type: "conversation.item.create",
         item: { type: "message", role: "system", content: [{
           type: "input_text",
           text: "For this user turn, the screen is unchanged. Use the most recent screen image as the current view for this turn.",
         }] },
       });
+      return sent ? { kind: "reused", itemId: this.current.id, eventId: id } : false;
     }
-    const id = "screen_" + crypto.randomUUID().replaceAll("-", "").slice(0, 24);
     const sent = this.send({
       type: "conversation.item.create",
       event_id: id,
@@ -48,7 +50,7 @@ export class ScreenItem {
     this.clear();
     this.current = { id, image, signal };
     signal?.addEventListener("abort", this.stop, { once: true });
-    return true;
+    return { kind: "sent", itemId: id, eventId: id };
   }
 
   clear() {

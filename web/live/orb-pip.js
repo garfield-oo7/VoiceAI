@@ -25,11 +25,12 @@ export function createOrbPip(api, mount) {
 
   async function open({ currentShare } = {}) {
     if (currentShare && !currentShare()) return;
+    if (current && !current.win && current.currentShare && !current.currentShare()) close();
     if (current) {
       if (!currentShare) current.win?.focus();
       return;
     }
-    const entry = current = { lifetime: new AbortController(), win: null, view: null };
+    const entry = current = { currentShare, lifetime: new AbortController(), win: null, view: null };
     try {
       const win = await api.requestWindow({ width: 360, height: 360 });
       if (current !== entry) return win.close();
@@ -70,6 +71,8 @@ export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachTa
     <span class="mic-status" role="status"></span>
     <div class="captions" aria-label="Conversation" hidden></div>
     <div class="controls"><button type="button" class="mute">Mute</button><button type="button" class="end">End call</button></div>
+    <div class="question-visual" hidden><img alt="Snapshot sent with your question"><span role="status"></span></div>
+    <div class="talk-hint" hidden></div>
     <div class="sharing" hidden><span role="status"></span><button type="button">Stop sharing</button></div>
     <form><textarea rows="1" aria-label="Message" placeholder="Ask Sidekick"></textarea><button type="submit">Send</button></form>
   </main>`;
@@ -113,5 +116,5 @@ export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachTa
   syncCaptions();
   signal.addEventListener("abort", () => observer.disconnect(), { once: true });
   syncPage();
-  return { root, orb, mute, mic: root.querySelector(".mic-status"), status: root.querySelector("header [role=status]") };
+  return { root, orb, mute, hint: root.querySelector(".talk-hint"), visual: root.querySelector(".question-visual"), mic: root.querySelector(".mic-status"), status: root.querySelector("header [role=status]") };
 }
