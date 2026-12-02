@@ -233,10 +233,11 @@ export function render(call) {
   else callButton.removeAttribute("aria-keyshortcuts");
   setLabel(callButton, !call ? "Start voice" : muted ? "Unmute microphone" : ptt ? gesture : "Mute microphone");
   stopVoiceButton.hidden = !call;
+  const orbTalk = ptt && !call.mic.switching;
   const view = pinned.view;
   if (view) {
     view.root.dataset.voiceState = state;
-    view.hint.hidden = !ptt || camera?.source !== "screen" || !camera.track;
+    view.hint.hidden = !orbTalk || camera?.source !== "screen" || !camera.track;
     view.hint.textContent = (tap ? "Tap" : "Hold") + " the orb to talk.";
     const callLabel = call.notice || switching ? message : state === "speaking" ? "Speaking" : showHint ? "Ready" : message;
     if (view.status.textContent !== callLabel) view.status.textContent = callLabel;
@@ -244,10 +245,10 @@ export function render(call) {
     setLabel(view.mute, muted ? "Unmute microphone" : "Mute microphone");
   }
   const talkAction = muted ? "Unmute microphone" : gesture;
-  const action = !call ? "Start voice" : ptt ? talkAction : canStop(call) ? "Stop Sidekick" : null;
+  const action = !call ? "Start voice" : orbTalk ? talkAction : canStop(call) ? "Stop Sidekick" : null;
   for (const orb of [voiceOrb, view?.orb]) {
     if (!orb) continue;
-    if (ptt && !muted) orb.setAttribute("aria-keyshortcuts", ariaKey(voiceShortcuts.talk));
+    if (orbTalk && !muted) orb.setAttribute("aria-keyshortcuts", ariaKey(voiceShortcuts.talk));
     else orb.removeAttribute("aria-keyshortcuts");
     setLabel(orb, action ?? label);
     if (action) orb.removeAttribute("aria-disabled");
@@ -442,7 +443,7 @@ function attachTalkButton(button, handsFreeAction, signal) {
     if (event.detail && (pointerGesture?.call !== currentCall || pointerGesture?.generation !== currentCall?.mic.gesture ||
         pointerGesture?.switching !== currentCall?.mic.switching)) return;
     if (currentCall?.mic.switching) {
-      if (!currentCall.mic.ptt && button !== callButton) handsFreeAction();
+      if (button !== callButton) handsFreeAction();
       return;
     }
     if (!currentCall) void hooks.startCall();
