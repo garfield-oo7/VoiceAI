@@ -15,6 +15,7 @@ class Element extends EventTarget {
     this.hidden = true;
     this.textContent = "";
   }
+  get childElementCount() { return this.children.length; }
   get ownerDocument() { return document; }
   getContext() { return { fillRect() {}, drawImage: video => { this.pixels = video.pixels; } }; }
   toDataURL() { return "data:image/jpeg;base64," + this.pixels; }
@@ -511,7 +512,8 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     await until(() => site.link === "live" && site.peer !== first && site.mic.ptt);
     pointer("pointerup");
     assert.equal(mic.enabled, false);
-    assert.match(element("#mic-status").textContent, /hold/i);
+    assert.equal(element("#mic-status").textContent, "Mic closed");
+    assert.equal(element("#call").getAttribute("aria-label"), "Hold to talk");
     assert.ok(gate.length && gate.every(enabled => !enabled), "no peer opened the mic during the switch");
     delayGrant = null;
     let now = performance.now();
@@ -573,6 +575,37 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   globalThis.history = { state: null };
   globalThis.addEventListener = window.addEventListener.bind(window);
   await import("../web/app.js");
+  await t.test("sending a typed question brings it into view after scrolling back", async t => {
+    const { addTranscript } = await import("../web/ui.js");
+    const panel = element("#transcript-panel");
+    const transcript = element("#transcript");
+    const rowHeight = 40;
+    panel.clientHeight = 120;
+    let top = 0;
+    Object.defineProperties(panel, {
+      scrollHeight: { configurable: true, get: () => transcript.children.length * rowHeight },
+      scrollTop: { configurable: true, get: () => top, set: value => { top = Math.min(value, panel.scrollHeight - panel.clientHeight); } },
+    });
+    for (let i = 0; i < 8; i++) addTranscript("assistant", "Earlier answer " + i);
+    panel.scrollTop = 0;
+    panel.dispatchEvent(new Event("scroll"));
+    addTranscript("assistant", "Incoming caption");
+    assert.equal(panel.scrollTop, 0);
+
+    const reply = Promise.withResolvers();
+    t.mock.method(globalThis, "fetch", () => reply.promise);
+    const input = element("#message");
+    input.value = "What time does sketching start?";
+    input.dispatchEvent(new Event("input"));
+    element("#composer").dispatchEvent(new Event("submit", { cancelable: true }));
+    const question = transcript.children.at(-1);
+    assert.equal(question.dataset.role, "user");
+    assert.equal(question.children[1].textContent, "What time does sketching start?");
+    const rowBottom = transcript.children.length * rowHeight;
+    assert.ok(rowBottom - rowHeight >= panel.scrollTop && rowBottom <= panel.scrollTop + panel.clientHeight);
+    reply.resolve(Response.json({ text: "At 9:15." }));
+    await wait(0);
+  });
   await t.test("idle Share screen waits for the grant and pins the selected track", async t => {
     t.after(() => { call.stopCall(); camera.stopCapture(); });
     const devices = navigator.mediaDevices;
@@ -611,5 +644,48 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     input.dispatchEvent(new Event("change"));
     await until(() => transport.currentCall?.link === "live");
     assert.ok(await transport.currentCall.screenshot.ready);
+  });
+  await t.test("a refused Safari card offers a visible retry that opens it in one click", async t => {
+    t.mock.method(document, "createElement", tag => {
+      const node = new Element();
+      if (tag === "canvas") {
+        node.captureStream = () => stream(true);
+        node.getContext = () => ({
+          measureText: text => ({ width: text.length }), createRadialGradient: () => ({ addColorStop() {} }),
+          fillRect() {}, beginPath() {}, arc() {}, fill() {}, fillText() {},
+        });
+      }
+      if (tag === "video") {
+        node.readyState = 2;
+        node.webkitSetPresentationMode = mode => {
+          if (refuse) throw new DOMException("Requires a user gesture", "NotAllowedError");
+          node.webkitPresentationMode = mode;
+          node.dispatchEvent(new Event("webkitpresentationmodechanged"));
+        };
+      }
+      return node;
+    });
+    let refuse = true;
+    navigator.userAgent = "Version/18.0 Safari/605.1.15";
+    window.documentPictureInPicture = undefined;
+    document.body = new Element();
+    globalThis.getComputedStyle = () => ({ getPropertyValue: () => "black" });
+    globalThis.MutationObserver = class { observe() {} disconnect() {} };
+    elements.set("#retry-float", new Element());
+    elements.set("#float-status", new Element());
+    const safari = await import("../web/live/stage.js?safari");
+    t.after(() => { safari.closePinnedOrb(); call.stopCall(); camera.stopCapture(); });
+    navigator.mediaDevices.getDisplayMedia = async () => stream(true);
+    element('input[name="camera"]:checked').value = "screen";
+    await camera.chooseScreen();
+    await call.startCall();
+    safari.render(transport.currentCall);
+    const retry = element("#retry-float");
+    await until(() => !retry.hidden);
+    assert.equal(element("#float-status").hidden, true);
+    refuse = false;
+    retry.dispatchEvent(new Event("click"));
+    await until(() => retry.hidden);
+    assert.equal(document.body.children.at(-1).webkitPresentationMode, "picture-in-picture");
   });
 });
