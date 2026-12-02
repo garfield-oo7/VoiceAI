@@ -115,9 +115,15 @@ export function createVideoPip(read, changed) {
     video.className = "floating-status-video";
     video.setAttribute("aria-hidden", "true");
     video.addEventListener("pause", () => { if (video === player && active()) void video.play().catch(() => {}); });
-    video.addEventListener("leavepictureinpicture", () => { if (player === video) close(); });
+    function dismissed() {
+      if (player !== video) return;
+      close();
+      // Share screen needs a playing replacement before the next user gesture.
+      try { prepare(); } catch (error) { console.warn("Could not prepare floating status.", error); }
+    }
+    video.addEventListener("leavepictureinpicture", dismissed);
     video.addEventListener("webkitpresentationmodechanged", () => {
-      if (player === video && !active()) close();
+      if (player === video && !active()) dismissed();
       else changed();
     });
     video.addEventListener("enterpictureinpicture", changed);
