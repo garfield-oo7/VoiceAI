@@ -150,21 +150,22 @@ function sendFrame(call, turn) {
       : { kind: "unavailable", turnId: turn.id };
   } else {
     call.screenItem.clear();
-    if (frame.image) sent = sendConversationItem(call, "user", [{ type: ITEM.image, image_url: frame.image }]);
-    if (sent) call.questionVisual = { kind: "sent", turnId: turn.id, image: frame.image };
+    const eventId = "camera_" + crypto.randomUUID();
+    if (frame.image) sent = send(call, { type: EVENT.createItem, event_id: eventId,
+      item: { type: ITEM.message, role: "user", content: [{ type: ITEM.image, image_url: frame.image }] } });
+    call.questionVisual = sent ? { kind: "sent", turnId: turn.id, image: frame.image, eventId } : { kind: "unavailable", turnId: turn.id };
   }
-  if (sent) {
-    flashShutter();
-    turn.frameOut = { image: frame.image, source: frame.source };
-    showTurnFrame(call, turn);
-  }
+  if (sent && call.questionVisual.kind !== "reused") flashShutter();
+  turn.frameOut = { ...call.questionVisual, source: frame.source };
+  if (turn.frameOut.eventId) call.frameReceipts.set(turn.frameOut.eventId, turn);
+  showTurnFrame(call, turn);
   return true;
 }
 
 /** Put the frame a turn sent under its row; a push-to-talk row can appear after its frame went out. */
 function showTurnFrame(call, turn) {
   const row = turn?.frameOut && (turn.row ?? call.lines.get(turn.userItemId)?.parentElement);
-  if (row) addFrameThumb(row, turn.frameOut.image, turn.frameOut.source);
+  if (row) addFrameThumb(row, turn.frameOut.image, turn.frameOut.source, turn.frameOut.kind);
 }
 
 /**
@@ -932,11 +933,14 @@ function handleEvent(call, event) {
       break;
     case EVENT.error: {
       const error = event.error;
-      const result = call.questionVisual;
-      if (error?.event_id && result?.attempt === call.attempt &&
-          (result.eventId === error.event_id || result.itemId === error.event_id)) {
-        result.kind = "unavailable";
-        result.image = null;
+      for (const [eventId, turn] of call.frameReceipts ?? []) {
+        if (!error?.event_id || (eventId !== error.event_id && turn.frameOut.itemId !== error.event_id)) continue;
+        const row = turn.row ?? call.lines.get(turn.userItemId)?.parentElement;
+        row?.querySelector(".turn-frame")?.remove();
+        turn.frameOut = { kind: "unavailable", turnId: turn.id };
+        if (call.questionVisual?.turnId === turn.id) call.questionVisual = turn.frameOut;
+        showTurnFrame(call, turn);
+        call.frameReceipts.delete(eventId);
       }
       call.screenItem.forget(error?.event_id);
       // Our own cancel can race the response's end; that is not worth showing.
@@ -1159,6 +1163,7 @@ async function connect(call, { fresh = false } = {}) {
   const { attempt } = call;
   const screenItem = new ScreenItem(event => send(call, event));
   call.screenItem = screenItem;
+  call.frameReceipts = new Map();
   attempt.signal.addEventListener("abort", () => screenItem.forget(screenItem.current?.id), { once: true });
   const current = () => currentCall === call && call.attempt === attempt;
   if (call.link !== "reconnecting") call.link = "connecting";
