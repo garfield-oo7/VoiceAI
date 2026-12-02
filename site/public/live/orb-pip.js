@@ -60,10 +60,17 @@ export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachTa
   const doc = win.document;
   doc.title = "Sidekick";
   doc.documentElement.lang = document.documentElement.lang;
-  const sheet = doc.createElement("link");
-  sheet.rel = "stylesheet";
-  sheet.href = new URL("./orb.css", import.meta.url).href;
-  doc.head.append(sheet);
+  const orbStyle = document.querySelector('link[href="live/orb.css"]');
+  if (orbStyle.sheet) {
+    const style = doc.createElement("style");
+    style.textContent = Array.from(orbStyle.sheet.cssRules, rule => rule.cssText).join("\n");
+    doc.head.append(style);
+  } else {
+    const link = doc.createElement("link");
+    link.rel = "stylesheet";
+    link.href = orbStyle.href;
+    doc.head.append(link);
+  }
   doc.body.className = "pinned";
   doc.body.innerHTML = `<main>
     <header><div class="identity"><strong>Sidekick</strong><span class="call-status" role="status"></span></div>
