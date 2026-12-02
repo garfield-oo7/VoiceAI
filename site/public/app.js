@@ -1,7 +1,7 @@
 import { access, gate, leaving, signOut } from "./auth.js";
 import { setupLibrary } from "./library.js";
 import { BRAND, demo } from "./shared.js";
-import { releaseCamera, stopScreen, showCameraMessage, startCamera, updateCamera, cameraRequested } from "./camera.js";
+import { releaseCamera, stopScreen, showCameraMessage, updateCamera } from "./camera.js";
 import { activeConversation, chatMemory, closeConversation, connectChatMemory, connectStore, forgetDevice } from "./store.js";
 import {
   addTranscript, connectUi, renderHistory, renderMemories, renderTranscriptState, selectedSession, setSidebar, showChat,
@@ -152,10 +152,22 @@ newChat.addEventListener("click", () => {
   if (!chat.hidden && pastChat.hidden) message.focus();
 });
 
+document.querySelector("#start-sidecar").addEventListener("click", () => {
+  if (!demo && !currentCall) void startCall();
+});
+document.querySelector("#share-screen").addEventListener("click", () => {
+  if (!demo && !currentCall) void startCall();
+}, { capture: true });
+const previewToggle = document.querySelector(".preview-toggle");
+previewToggle.addEventListener("click", () => {
+  const open = previewToggle.getAttribute("aria-expanded") !== "true";
+  previewToggle.setAttribute("aria-expanded", String(open));
+  previewToggle.textContent = open ? "Hide preview" : "Show preview";
+});
+
 suggestions.querySelectorAll("button").forEach((button) => {
   button.addEventListener("click", () => {
     if (demo) return;
-    if (button.hasAttribute("data-camera") && !cameraRequested) startCamera();
     message.value = button.dataset.prompt;
     updateSendButton();
     message.focus();

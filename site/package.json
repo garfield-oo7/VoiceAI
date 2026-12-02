@@ -7,7 +7,7 @@
   },
   "scripts": {
     "install:ci": "node scripts/install-ci.mjs",
-    "sync:web": "rm -rf public/live && mkdir public/live && cp ../web/index.html ../web/theme.js ../web/style.css ../web/app.js ../web/auth.js ../web/camera.js ../web/chat.js ../web/library.js ../web/settings.js ../web/shared.js ../web/store.js ../web/ui.js ../web/demo-viewfinder.jpg ../web/silence.wav public/ && cp ../web/live/*.js ../web/live/*.css public/live/",
+    "sync:web": "rm -rf public/live && mkdir public/live && cp ../web/index.html ../web/theme.js ../web/style.css ../web/sidecar.css ../web/app.js ../web/auth.js ../web/camera.js ../web/chat.js ../web/library.js ../web/settings.js ../web/shared.js ../web/store.js ../web/ui.js ../web/demo-viewfinder.jpg ../web/silence.wav public/ && cp ../web/live/*.js ../web/live/*.css public/live/",
     "dev": "node scripts/run-framework.mjs dev",
     "build": "node scripts/run-framework.mjs build",
     "start": "node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js dev --config dist/server/wrangler.json --local --persist-to .wrangler/state --ip 127.0.0.1 --inspector-port 0",

@@ -115,7 +115,7 @@ function sourceList(sources) {
 export function addTranscript(role, text, { lines, id, append = false, partial = false, ...details } = {}) {
   let line = lines?.get(id);
   if (typeof text !== "string" || (!text.trim() && !(line && append))) return;
-  const followTranscript = role === "user" && !lines ||
+  const followTranscript = transcriptPanel.hidden ||
     transcriptPanel.scrollHeight - transcriptPanel.scrollTop - transcriptPanel.clientHeight < 48;
   if (!line) {
     const entry = transcriptRow(role);
@@ -141,7 +141,9 @@ export function addFrameThumb(row, image, source) {
   const thumb = document.createElement("img");
   thumb.src = image;
   thumb.alt = "What Sidekick saw";
-  frame.append(thumb, shareButton(() => ({ image, source, kind: "look", prompt: row.querySelector("p")?.textContent.slice(0, 500) })));
+  const caption = document.createElement("small");
+  caption.textContent = "Sent with this question";
+  frame.append(thumb, caption, shareButton(() => ({ image, source, kind: "look", prompt: row.querySelector("p")?.textContent.slice(0, 500) })));
   row.append(frame);
 }
 
@@ -176,7 +178,6 @@ export function renderCallView() {
   const live = Boolean(currentCall);
   if (stage.hasAttribute("data-in-call") !== live) {
     stage.toggleAttribute("data-in-call", live);
-    requestAnimationFrame(() => { transcriptPanel.scrollTop = transcriptPanel.scrollHeight; });
   }
   callSharing.hidden = !live;
   const screenshotMessage = currentCall?.screenshotMessage || "";
