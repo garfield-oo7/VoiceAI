@@ -453,7 +453,8 @@ button.voice-orb[aria-disabled="true"] { cursor: default; }
 .send { background: var(--mint); color: var(--send-ink); }
 .send:hover:not(:disabled) { background: var(--send-hover); }
 .send:disabled { background: var(--raised); color: var(--muted); opacity: .7; cursor: default; }
-.send-icon { position: relative; width: 2px; height: 15px; border-radius: 1px; background: currentColor; }
+.send-icon { position: relative; width: 16px; height: 15px; }
+.send-icon::after { content: ""; position: absolute; inset: 0 7px; border-radius: 1px; background: currentColor; }
 .send-icon::before { position: absolute; top: 0; left: 50%; width: 8px; height: 8px; border: solid currentColor; border-width: 2px 0 0 2px; border-radius: 1px; content: ""; transform: translateX(-50%) rotate(45deg); }
 .mic.live { background: var(--green); color: var(--mint); animation: mic-ring 1.8s ease-out infinite; }
 @keyframes mic-ring {
