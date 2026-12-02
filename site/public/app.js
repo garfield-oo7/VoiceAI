@@ -1,7 +1,7 @@
 import { access, gate, leaving, signOut } from "./auth.js";
 import { setupLibrary } from "./library.js";
 import { BRAND, demo } from "./shared.js";
-import { releaseCamera, stopScreen, showCameraMessage, startCamera, updateCamera, cameraRequested } from "./camera.js";
+import { camera, chooseScreen, releaseCamera, stopScreen, showCameraMessage, startCamera, updateCamera, cameraRequested } from "./camera.js";
 import { activeConversation, chatMemory, closeConversation, connectChatMemory, connectStore, forgetDevice } from "./store.js";
 import {
   addTranscript, connectUi, renderHistory, renderMemories, renderTranscriptState, selectedSession, setSidebar, showChat,
@@ -15,7 +15,7 @@ import {
   stopSidekick, suspendCall, warmCall,
 } from "./live/call.js";
 import { connectSettings } from "./settings.js";
-import { closePinnedOrb, connectStage, render, retakeScreen, setStatus } from "./live/stage.js";
+import { closePinnedOrb, connectStage, render, retakeScreen, setPreviewOpen, setStatus } from "./live/stage.js";
 import { currentCall, refreshSoundOutputs } from "./live/transport.js";
 
 const callButton = document.querySelector("#call");
@@ -89,12 +89,13 @@ connectCall({ shareWithCall });
 const screenshotInput = document.querySelector("#screenshot-input");
 let screenshotCallSignal = null;
 screenshotInput.addEventListener("click", () => {
-  if (!currentCall && !demo) void startCall();
   screenshotCallSignal = currentCall?.abort.signal;
 });
 screenshotInput.addEventListener("change", () => {
-  if (!screenshotCallSignal || screenshotCallSignal === currentCall?.abort.signal) {
-    attachScreenshot(currentCall, screenshotInput.files[0]);
+  const file = screenshotInput.files[0];
+  if (file && !demo && screenshotCallSignal === currentCall?.abort.signal) {
+    if (!currentCall) void startCall();
+    attachScreenshot(currentCall, file);
   }
   screenshotInput.value = "";
   screenshotCallSignal = null;
@@ -155,24 +156,23 @@ newChat.addEventListener("click", () => {
   if (!chat.hidden && pastChat.hidden) message.focus();
 });
 
-document.querySelector("#share-screen").addEventListener("click", () => {
-  if (!demo && !currentCall) void startCall();
-}, { capture: true });
+document.querySelector("#share-screen").addEventListener("click", async () => {
+  if (demo) return;
+  const idle = !currentCall;
+  const share = await chooseScreen();
+  if (idle && !currentCall && share && share === camera) void startCall();
+});
 const previewToggle = document.querySelector("#show-preview");
 const preview = document.querySelector("#preview-pop");
-function togglePreview(open) {
-  preview.hidden = !open;
-  previewToggle.setAttribute("aria-expanded", String(open));
-}
-previewToggle.addEventListener("click", () => togglePreview(preview.hidden));
+previewToggle.addEventListener("click", () => setPreviewOpen(preview.hidden));
 document.addEventListener("keydown", event => {
   if (event.key === "Escape" && !preview.hidden) {
-    togglePreview(false);
+    setPreviewOpen(false);
     previewToggle.focus();
   }
 });
 document.addEventListener("click", event => {
-  if (!preview.hidden && !preview.contains(event.target) && !previewToggle.contains(event.target)) togglePreview(false);
+  if (!preview.hidden && !preview.contains(event.target) && !previewToggle.contains(event.target)) setPreviewOpen(false);
 });
 
 suggestions.querySelectorAll("button").forEach((button) => {

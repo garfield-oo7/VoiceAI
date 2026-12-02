@@ -170,8 +170,7 @@ export async function updateCamera(retry = false) {
   camera = preview;
   visualChanges.dispatchEvent(new Event("sourcechange"));
   if (source === "screen") {
-    await openScreen(preview);
-    return;
+    return openScreen(preview);
   }
   if (source === "xiao") {
     showCameraMessage("Waiting for the XIAO camera…");
@@ -300,6 +299,7 @@ async function openScreen(preview) {
     video.classList.remove("is-mirrored");
     refreshScreen(preview);
     visualChanges.dispatchEvent(new CustomEvent("screengranted", { detail: preview }));
+    return preview;
   } catch (error) {
     if (camera !== preview) return;
     preview.frames?.abort();
@@ -441,10 +441,11 @@ export function releaseCamera() {
   captureChanged();
 }
 
-screenShortcut.addEventListener("click", () => {
+export function chooseScreen() {
   screenChoice.checked = true;
-  startCamera();
-});
+  cameraRequested = true;
+  return updateCamera(true);
+}
 export function stopCapture() {
   if (camera?.source === "screen") return stopScreen();
   cameraRequested = false;

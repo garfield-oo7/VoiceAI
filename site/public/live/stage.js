@@ -148,16 +148,20 @@ function renderMic(call, tap) {
   }
 }
 
+export function setPreviewOpen(open) {
+  const toggle = document.querySelector("#show-preview");
+  document.querySelector("#preview-pop").hidden = !open;
+  toggle.setAttribute("aria-expanded", String(open));
+  toggle.textContent = open ? "Hide preview" : "Show preview";
+}
+
 function renderCapture() {
   const { name, reason } = captureStatus();
   const label = name ? "Sidekick is looking at: " + name : (reason ? "Sidekick can't see anything · " + reason : "No source selected");
   document.querySelector(".source-row").hidden = !demo && !name && !reason && !camera?.source;
   const preview = document.querySelector("#show-preview");
   preview.hidden = !demo && !camera?.source;
-  if (preview.hidden) {
-    preview.setAttribute("aria-expanded", "false");
-    document.querySelector("#preview-pop").hidden = true;
-  }
+  if (preview.hidden && preview.getAttribute("aria-expanded") === "true") setPreviewOpen(false);
   const sourceName = document.querySelector("#source-name");
   const summary = name || reason || (demo ? "Sample camera preview" : "Starting capture…");
   if (sourceName.textContent !== summary) sourceName.textContent = summary;
