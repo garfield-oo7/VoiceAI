@@ -15,7 +15,7 @@ import {
   stopSidekick, suspendCall, warmCall,
 } from "./live/call.js";
 import { connectSettings } from "./settings.js";
-import { closePinnedOrb, connectStage, render, retakeScreen, setStatus } from "./live/stage.js";
+import { closePinnedOrb, connectStage, render, retakeScreen, setPreviewOpen, setStatus } from "./live/stage.js";
 import { currentCall, refreshSoundOutputs } from "./live/transport.js";
 
 const callButton = document.querySelector("#call");
@@ -164,19 +164,15 @@ document.querySelector("#share-screen").addEventListener("click", async () => {
 });
 const previewToggle = document.querySelector("#show-preview");
 const preview = document.querySelector("#preview-pop");
-function togglePreview(open) {
-  preview.hidden = !open;
-  previewToggle.setAttribute("aria-expanded", String(open));
-}
-previewToggle.addEventListener("click", () => togglePreview(preview.hidden));
+previewToggle.addEventListener("click", () => setPreviewOpen(preview.hidden));
 document.addEventListener("keydown", event => {
   if (event.key === "Escape" && !preview.hidden) {
-    togglePreview(false);
+    setPreviewOpen(false);
     previewToggle.focus();
   }
 });
 document.addEventListener("click", event => {
-  if (!preview.hidden && !preview.contains(event.target) && !previewToggle.contains(event.target)) togglePreview(false);
+  if (!preview.hidden && !preview.contains(event.target) && !previewToggle.contains(event.target)) setPreviewOpen(false);
 });
 
 suggestions.querySelectorAll("button").forEach((button) => {

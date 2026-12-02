@@ -147,7 +147,8 @@ function sourceList(sources) {
 }
 
 /** `partial` marks a user row still being spoken (live caption deltas); a later call without it finalises the row. */
-export function addTranscript(role, text, { lines, id, append = false, partial = false, ...details } = {}) {
+export function addTranscript(role, text, { lines, id, append = false, partial = false, follow = false, ...details } = {}) {
+  if (follow) followLatest = true;
   let line = lines?.get(id);
   if (typeof text !== "string" || (!text.trim() && !(line && append))) return;
   if (!line) {
