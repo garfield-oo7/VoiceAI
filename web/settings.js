@@ -40,7 +40,7 @@ export function connectSettings({ changed, shortcutsChanged }) {
     liveBeta.id = "live-beta";
     try { liveBeta.checked = localStorage.getItem("sidekick.liveBeta") === "true"; } catch {}
     label.append(liveBeta, " Live (beta)");
-    allowInterrupt.closest("label").before(label);
+    cues.closest("label").before(label);
     liveBeta.addEventListener("change", () => {
       try { localStorage.setItem("sidekick.liveBeta", String(liveBeta.checked)); } catch {}
       hooks.changed();
@@ -109,7 +109,7 @@ export function attachTalkMode(group, talkControl, signal) {
     button.textContent = label;
     button.setAttribute("aria-pressed", String(value === talkMode));
     button.addEventListener("click", event => {
-      if (event.detail > 0) talkControl.focus({ preventScroll: true });
+      if (event.detail > 0) talkControl?.focus({ preventScroll: true });
       if (talkMode === value) return;
       talkMode = value;
       for (const group of talkGroups) {
@@ -123,6 +123,7 @@ export function attachTalkMode(group, talkControl, signal) {
   }
 }
 attachTalkMode(document.querySelector("#talk-options"), document.querySelector("#call"));
+attachTalkMode(document.querySelector("#settings-talk-mode"));
 allowInterrupt.addEventListener("change", () => {
   try { localStorage.setItem("sidekick.allowInterrupt", String(allowInterrupt.checked)); } catch {}
   changed();

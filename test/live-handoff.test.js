@@ -134,7 +134,7 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage() });
   Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: storage() });
   let toggle;
-  element("#allow-interrupt").before = label => { toggle = label.children[0]; };
+  element("#cues").before = label => { toggle = label.children[0]; };
   let principal = "owner";
   let delayGrant;
   const offers = [];
@@ -396,6 +396,20 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     handsFree.dispatchEvent(Object.assign(new Event("click"), { detail: 0 }));
     assert.ok(document.activeElement === handsFree, "keyboard selection should keep focus on the mode button");
   });
+  await t.test("Settings records and resets a push-to-talk key and shares its mode with the stage", () => {
+    const recorder = element("#talk-key");
+    recorder.dispatchEvent(new Event("click"));
+    for (const type of ["keydown", "keyup"]) recorder.dispatchEvent(Object.assign(new Event(type), { code: "F8", key: "F8" }));
+    assert.equal(recorder.textContent, "F8");
+    element("#talk-key-reset").dispatchEvent(new Event("click"));
+    assert.equal(recorder.textContent, "Space");
+    const [handsFree, ptt] = element("#settings-talk-mode").children;
+    ptt.dispatchEvent(new Event("click"));
+    assert.equal(element("#talk-options").children[1].getAttribute("aria-pressed"), "true");
+    handsFree.dispatchEvent(new Event("click"));
+    recorder.dispatchEvent(new Event("click"));
+    for (const type of ["keydown", "keyup"]) recorder.dispatchEvent(Object.assign(new Event(type), { code: "KeyK", key: "k" }));
+  });
   // Same synced frontend, same browser storage, authenticated as a Site visitor.
   principal = "visitor";
   await auth.gate();
@@ -484,7 +498,7 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   const siteSettings = await import("../site/public/settings.js");
   await siteAuth.gate();
   const inserted = [];
-  element("#allow-interrupt").before = label => inserted.push(label);
+  element("#cues").before = label => inserted.push(label);
   siteSettings.connectSettings({ changed() {} });
   assert.equal(siteSettings.voiceShortcuts.mode, "hold");
   assert.equal(siteSettings.voiceShortcuts.talk.code, "KeyK");

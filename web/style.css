@@ -682,3 +682,10 @@ body:has(#chat:not([hidden]) #past-chat[hidden]) .screen-chip { display: none; }
 
 #float-status { padding: .38rem .85rem; border: 0; border-radius: 1rem; background: var(--mint); color: var(--send-ink); font-weight: 650; }
 .floating-status-video { position: fixed; left: 0; top: 0; width: 480px; height: 270px; max-width: none; opacity: 0; pointer-events: none; }
+
+.audio-settings { max-width: 31rem; color: var(--ink); }
+.audio-settings > .voice-tiers { width: fit-content; }
+.audio-settings .voice-tiers button { width: auto; white-space: nowrap; }
+.audio-settings .shortcut-settings { margin-block: 1.25rem; }
+.audio-settings .interrupt-setting { font-size: .95rem; }
+#interrupt-help { color: var(--muted); font-size: .85rem; margin: .3rem 0 1.4rem; }
