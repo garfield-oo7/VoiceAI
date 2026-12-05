@@ -98,3 +98,6 @@
 .question-visual { display: flex; align-items: center; gap: .6rem; font-size: .85rem; }
 .question-visual img { width: 6rem; max-height: 4rem; object-fit: contain; }
 .question-visual[hidden], .question-visual img[hidden] { display: none; }
+.pinned .reply-tools { display: flex; align-items: center; justify-content: space-between; }
+.pinned .reply-tools:has(.talk-hint[hidden]):has(.interrupt[hidden]) { display: none; }
+.pinned button.interrupt { margin-left: auto; background: var(--accent); color: var(--on-accent); }

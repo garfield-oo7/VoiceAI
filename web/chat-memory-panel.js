@@ -3,10 +3,10 @@ import { setSidebar } from "./ui.js";
 
 export function setupMemoryPanel() {
   document.querySelector("#sign-out").insertAdjacentHTML("beforebegin",
-    `<button class="sign-out" id="open-chat-memory" type="button" aria-haspopup="dialog">Memory</button>`);
+    `<button class="sign-out" id="open-chat-memory" type="button" aria-haspopup="dialog">Manage memory</button>`);
   document.body.insertAdjacentHTML("beforeend", `<dialog class="forget-device chat-memory" id="chat-memory" aria-labelledby="chat-memory-title">
     <div class="memory-header">
-      <h2 id="chat-memory-title">Memory</h2>
+      <h2 id="chat-memory-title">Memory across chats</h2>
       <form method="dialog"><button class="icon" aria-label="Close memory">×</button></form>
     </div>
     <label><input type="checkbox" id="chat-memory-enabled"> Remember across chats on this device</label>

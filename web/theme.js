@@ -13,7 +13,7 @@
     const theme = preference === "system" ? (system.matches ? "dark" : "light") : preference;
     document.documentElement.dataset.theme = theme;
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.content = theme === "dark" ? "#171918" : "#ffffff";
+    if (meta) meta.content = theme === "dark" ? "#171918" : "#fcfdfb";
   }
 
   applyTheme();

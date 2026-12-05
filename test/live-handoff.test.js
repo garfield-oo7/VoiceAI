@@ -15,6 +15,7 @@ class Element extends EventTarget {
     this.hidden = true;
     this.textContent = "";
   }
+  get childElementCount() { return this.children.length; }
   get ownerDocument() { return document; }
   getContext() { return { fillRect() {}, drawImage: video => { this.pixels = video.pixels; } }; }
   toDataURL() { return "data:image/jpeg;base64," + this.pixels; }
@@ -30,7 +31,13 @@ class Element extends EventTarget {
   contains(element) { return element === this; }
   before() {}
   after() {}
-  querySelector(s) { return element(s); }
+  querySelector(s) {
+    if (s === ".turn-frame") return this.children.find(child => child.className === "turn-frame");
+    return element(s);
+  }
+  remove() {
+    if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this);
+  }
   querySelectorAll() { return []; }
   getAttribute(k) { return this.attrs.get(k); }
   setAttribute(k, v) { this.attrs.set(k, v); }
@@ -134,7 +141,7 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage() });
   Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: storage() });
   let toggle;
-  element("#cues").before = label => { toggle = label.children[0]; };
+  element(".voice-settings").after = label => { toggle = label.children[0]; };
   let principal = "owner";
   let delayGrant;
   const offers = [];
@@ -284,9 +291,12 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     const caption = () => panel.querySelector("span").textContent;
     const image = () => panel.querySelector("img").getAttribute("src");
     const frame = pixels => Object.assign(element("#phone-camera"), { readyState: 2, videoWidth: 40, videoHeight: 40, pixels });
+    const rows = [];
     async function ask() {
       const start = peer.channel.sent.length;
-      call.sendTyped(active, store.recordTurn(active.conversation, "user", "What word?"), new Element());
+      const row = new Element();
+      rows.push(row);
+      call.sendTyped(active, store.recordTurn(active.conversation, "user", "What word?"), row);
       await until(() => peer.channel.sent.slice(start).some(e => e.type === "response.create"));
       const events = peer.channel.sent.slice(start);
       peer.event({ type: "response.created", response: { id: "reply" } });
@@ -302,9 +312,12 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     assert.match(caption(), /snapshot sent/i);
     const repeat = await ask();
     assert.equal(caption(), "Screen unchanged");
+    assert.match(rows[1].querySelector(".turn-frame").children[1].textContent, /Screen unchanged/);
     const reused = repeat.find(e => e.item?.role === "system");
     peer.event({ type: "error", error: { event_id: reused.event_id, message: "Rejected reuse" } });
     assert.equal(caption(), "No picture for this question");
+    assert.equal(rows[1].querySelector(".turn-frame").children[0].textContent, caption());
+    assert.match(rows[0].querySelector(".turn-frame").children[1].textContent, /sent with this question/);
     track.label = "Second window";
     track.dispatchEvent(new Event("capturehandlechange"));
     assert.match(element("#screen-status").textContent, /Second window/);
@@ -355,7 +368,7 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     assert.match(element("#capture-source").textContent, /camera disconnected/i);
     assert.ok(panel.hidden);
     assert.equal(panel.querySelector("img").src, undefined);
-    assert.equal(row.querySelector(".turn-frame").children[0].src, jpeg);
+    assert.equal(row.querySelector(".turn-frame").children[0].children[0].src, jpeg);
   });
   await t.test("Start voice requests the orb once for an existing share in the click handler", async t => {
     t.after(() => call.stopCall());
@@ -416,6 +429,23 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
       assert.equal(transport.currentCall, active);
     });
   }
+  await t.test("Stop reply interrupts push to talk without hanging up", async t => {
+    const [handsFree, ptt] = element("#talk-options").children;
+    t.after(() => { call.stopCall(); handsFree.dispatchEvent(new Event("click")); });
+    ptt.dispatchEvent(new Event("click"));
+    await call.startCall();
+    const active = transport.currentCall;
+    const peer = active.peer;
+    const stop = element("#stop-reply");
+    call.sendTyped(active, store.recordTurn(active.conversation, "user", "Explain the agenda."), new Element());
+    peer.event({ type: transport.EVENT.responseCreated, response: { id: "agenda" } });
+    peer.event({ type: transport.EVENT.playbackStarted, response_id: "agenda" });
+    assert.equal(stop.hidden, false);
+    stop.dispatchEvent(new Event("click"));
+    assert.ok(peer.channel.sent.some(e => e.type === transport.EVENT.cancelResponse && e.response_id === "agenda"));
+    assert.equal(transport.currentCall, active);
+    assert.equal(element("#stop-voice").hidden, false);
+  });
   await t.test("pointer mode selection focuses the talk control and keyboard selection keeps focus", () => {
     const [handsFree, ptt] = element("#talk-options").children;
     ptt.focus();
@@ -482,7 +512,8 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     await until(() => site.link === "live" && site.peer !== first && site.mic.ptt);
     pointer("pointerup");
     assert.equal(mic.enabled, false);
-    assert.match(element("#mic-status").textContent, /hold/i);
+    assert.equal(element("#mic-status").textContent, "Mic closed");
+    assert.equal(element("#talk-label").textContent, "Hold to talk");
     assert.ok(gate.length && gate.every(enabled => !enabled), "no peer opened the mic during the switch");
     delayGrant = null;
     let now = performance.now();
@@ -527,7 +558,7 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   const siteSettings = await import("../site/public/settings.js");
   await siteAuth.gate();
   const inserted = [];
-  element("#cues").before = label => inserted.push(label);
+  element(".voice-settings").after = label => inserted.push(label);
   siteSettings.connectSettings({ changed() {} });
   assert.equal(siteSettings.voiceShortcuts.mode, "hold");
   assert.equal(siteSettings.voiceShortcuts.talk.code, "KeyK");
@@ -538,4 +569,123 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   assert.equal(JSON.parse(localStorage.getItem("sidekick.voiceShortcuts")).mode, "tap");
   assert.deepEqual(inserted, []);
   assert.equal(siteSettings.selectedOptions().model, "gpt-realtime-2.1");
+  // Exercise the same listeners that the Share screen button and iOS file input use.
+  element("#message").value = "";
+  document.documentElement = new Element();
+  globalThis.history = { state: null };
+  globalThis.addEventListener = window.addEventListener.bind(window);
+  await import("../web/app.js");
+  await t.test("sending a typed question brings it into view after scrolling back", async t => {
+    const { addTranscript } = await import("../web/ui.js");
+    const panel = element("#transcript-panel");
+    const transcript = element("#transcript");
+    const rowHeight = 40;
+    panel.clientHeight = 120;
+    let top = 0;
+    Object.defineProperties(panel, {
+      scrollHeight: { configurable: true, get: () => transcript.children.length * rowHeight },
+      scrollTop: { configurable: true, get: () => top, set: value => { top = Math.min(value, panel.scrollHeight - panel.clientHeight); } },
+    });
+    for (let i = 0; i < 8; i++) addTranscript("assistant", "Earlier answer " + i);
+    panel.scrollTop = 0;
+    panel.dispatchEvent(new Event("scroll"));
+    addTranscript("assistant", "Incoming caption");
+    assert.equal(panel.scrollTop, 0);
+
+    const reply = Promise.withResolvers();
+    t.mock.method(globalThis, "fetch", () => reply.promise);
+    const input = element("#message");
+    input.value = "What time does sketching start?";
+    input.dispatchEvent(new Event("input"));
+    element("#composer").dispatchEvent(new Event("submit", { cancelable: true }));
+    const question = transcript.children.at(-1);
+    assert.equal(question.dataset.role, "user");
+    assert.equal(question.children[1].textContent, "What time does sketching start?");
+    const rowBottom = transcript.children.length * rowHeight;
+    assert.ok(rowBottom - rowHeight >= panel.scrollTop && rowBottom <= panel.scrollTop + panel.clientHeight);
+    reply.resolve(Response.json({ text: "At 9:15." }));
+    await wait(0);
+  });
+  await t.test("idle Share screen waits for the grant and pins the selected track", async t => {
+    t.after(() => { call.stopCall(); camera.stopCapture(); });
+    const devices = navigator.mediaDevices;
+    const askMic = t.mock.method(devices, "getUserMedia");
+    element('input[name="camera"]:checked').value = "screen";
+    const button = element("#share-screen");
+    const denied = Promise.withResolvers();
+    devices.getDisplayMedia = () => denied.promise;
+    button.dispatchEvent(new Event("click"));
+    denied.reject(new DOMException("Cancelled", "NotAllowedError"));
+    await wait(0);
+    assert.equal(Boolean(transport.currentCall), false);
+    assert.equal(askMic.mock.callCount(), 0);
+    const grant = Promise.withResolvers();
+    devices.getDisplayMedia = () => grant.promise;
+    button.dispatchEvent(new Event("click"));
+    assert.equal(Boolean(transport.currentCall), false);
+    const capture = stream(true);
+    const pins = pipRequests;
+    grant.resolve(capture);
+    await until(() => transport.currentCall?.link === "live");
+    assert.equal(camera.camera.stream, capture);
+    assert.equal(pipRequests, pins + 1);
+  });
+  await t.test("idle screenshot picker leaves the mic closed until a file is chosen", async t => {
+    t.after(() => call.stopCall());
+    const input = element("#screenshot-input");
+    const askMic = t.mock.method(navigator.mediaDevices, "getUserMedia");
+    input.dispatchEvent(new Event("click"));
+    input.dispatchEvent(new Event("cancel"));
+    assert.equal(Boolean(transport.currentCall), false);
+    assert.equal(askMic.mock.callCount(), 0);
+    globalThis.Image = class { async decode() {} };
+    input.dispatchEvent(new Event("click"));
+    input.files = [new Blob(["image"], { type: "image/png" })];
+    input.dispatchEvent(new Event("change"));
+    await until(() => transport.currentCall?.link === "live");
+    assert.ok(await transport.currentCall.screenshot.ready);
+  });
+  await t.test("a refused Safari card offers a visible retry that opens it in one click", async t => {
+    t.mock.method(document, "createElement", tag => {
+      const node = new Element();
+      if (tag === "canvas") {
+        node.captureStream = () => stream(true);
+        node.getContext = () => ({
+          measureText: text => ({ width: text.length }), createRadialGradient: () => ({ addColorStop() {} }),
+          fillRect() {}, beginPath() {}, arc() {}, fill() {}, fillText() {},
+        });
+      }
+      if (tag === "video") {
+        node.readyState = 2;
+        node.webkitSetPresentationMode = mode => {
+          if (refuse) throw new DOMException("Requires a user gesture", "NotAllowedError");
+          node.webkitPresentationMode = mode;
+          node.dispatchEvent(new Event("webkitpresentationmodechanged"));
+        };
+      }
+      return node;
+    });
+    let refuse = true;
+    navigator.userAgent = "Version/18.0 Safari/605.1.15";
+    window.documentPictureInPicture = undefined;
+    document.body = new Element();
+    globalThis.getComputedStyle = () => ({ getPropertyValue: () => "black" });
+    globalThis.MutationObserver = class { observe() {} disconnect() {} };
+    elements.set("#retry-float", new Element());
+    elements.set("#float-status", new Element());
+    const safari = await import("../web/live/stage.js?safari");
+    t.after(() => { safari.closePinnedOrb(); call.stopCall(); camera.stopCapture(); });
+    navigator.mediaDevices.getDisplayMedia = async () => stream(true);
+    element('input[name="camera"]:checked').value = "screen";
+    await camera.chooseScreen();
+    await call.startCall();
+    safari.render(transport.currentCall);
+    const retry = element("#retry-float");
+    await until(() => !retry.hidden);
+    assert.equal(element("#float-status").hidden, true);
+    refuse = false;
+    retry.dispatchEvent(new Event("click"));
+    await until(() => retry.hidden);
+    assert.equal(document.body.children.at(-1).webkitPresentationMode, "picture-in-picture");
+  });
 });

@@ -80,7 +80,7 @@ button { color: inherit; cursor: pointer; }
 [data-hide~="attach"] #attach,
 [data-hide~="create"] .create-link,
 [data-hide~="xiao"] .source label:has([value="xiao"]),
-[data-hide~="library"] :is(#library-link, .sharing-note, .share-library) { display: none !important; }
+[data-hide~="library"] :is(#library-link, .publish-note, .share-library) { display: none !important; }
 .sign-out { width: 100%; margin-bottom: .75rem; min-height: 44px; border: 1px solid var(--line); border-radius: .7rem; background: transparent; color: var(--ink); }
 button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
 h1, h2, h3, p { margin: 0; }
@@ -389,33 +389,6 @@ h1, h2, h3, p { margin: 0; }
   text-align: center;
 }
 .welcome h2 { font-size: clamp(1.55rem, 3.5vw, 2.15rem); font-weight: 620; letter-spacing: -.035em; }
-/* The orb heads the welcome while it shows, then stays above the conversation, smaller, for the whole call. */
-.stage:has(> .welcome:not([hidden])) > .voice-orb { margin-top: auto; }
-.stage:has(> .welcome:not([hidden])) > .welcome { flex: 0 1 auto; margin-bottom: auto; padding-top: .9rem; }
-.stage:has(> .welcome[hidden]) > .voice-orb { width: clamp(3rem, 9dvh, 4.5rem); margin-block: .6rem .2rem; }
-[data-voice-state="idle"] .stage:has(> .welcome[hidden]) > .voice-orb { display: none; }
-
-/* Leave room beneath the orb to read and scroll the live conversation. */
-.stage[data-in-call]:has(> .welcome[hidden]) > .voice-orb { width: clamp(4.5rem, 13dvh, 7rem); margin: .4rem 0; }
-/* With the camera preview open the orb gives the captions its room. */
-.camera-panel:not([hidden]) ~ .stage[data-in-call]:has(> .welcome[hidden]) > .voice-orb { width: clamp(3.5rem, 11dvh, 6rem); }
-/* On a short screen the captions keep the room: the orb stays small (camera open or not, so this rule must outrank the
-   camera rule above). */
-@media (max-height: 600px) {
-  .stage[data-in-call]:has(> .welcome[hidden]) > .voice-orb,
-  .camera-panel:not([hidden]) ~ .stage[data-in-call]:has(> .welcome[hidden]) > .voice-orb { width: clamp(2.5rem, 10dvh, 3.5rem); margin: auto 0 .25rem; }
-}
-/* On short landscape screens the orb sits beside the latest caption while the camera preview is open. */
-@media (max-height: 450px) {
-  .stage[data-in-call] { position: relative; }
-  .camera-panel:not([hidden]) ~ .stage[data-in-call]:has(> .welcome[hidden]) > .voice-orb { position: absolute; top: .2rem; right: max(1rem, env(safe-area-inset-right)); width: 2.25rem; margin: 0; }
-  .camera-panel:not([hidden]) ~ .stage[data-in-call] #transcript > li > p { font-size: 1rem; }
-  .camera-panel:not([hidden]) ~ .stage[data-in-call] .transcript-panel { flex: 1 1 auto; padding-right: 4rem; }
-  .camera-panel:has(~ .stage[data-in-call]) { margin-block: .15rem .25rem; padding: .4rem; }
-  .camera-panel:has(~ .stage[data-in-call]) .viewfinder { min-height: 3.5rem; height: 3.5rem; }
-}
-.stage[data-in-call] #transcript { gap: .9rem; padding-bottom: .5rem; }
-.stage[data-in-call] #transcript > li > p { font-size: 1.12rem; }
 #transcript li[data-live] p { color: var(--muted); }
 
 .compose { width: min(100%, 48rem); flex: none; margin: .2rem auto 0; }
@@ -480,7 +453,8 @@ button.voice-orb[aria-disabled="true"] { cursor: default; }
 .send { background: var(--mint); color: var(--send-ink); }
 .send:hover:not(:disabled) { background: var(--send-hover); }
 .send:disabled { background: var(--raised); color: var(--muted); opacity: .7; cursor: default; }
-.send-icon { position: relative; width: 2px; height: 15px; border-radius: 1px; background: currentColor; }
+.send-icon { position: relative; width: 16px; height: 15px; }
+.send-icon::after { content: ""; position: absolute; inset: 0 7px; border-radius: 1px; background: currentColor; }
 .send-icon::before { position: absolute; top: 0; left: 50%; width: 8px; height: 8px; border: solid currentColor; border-width: 2px 0 0 2px; border-radius: 1px; content: ""; transform: translateX(-50%) rotate(45deg); }
 .mic.live { background: var(--green); color: var(--mint); animation: mic-ring 1.8s ease-out infinite; }
 @keyframes mic-ring {
@@ -641,10 +615,16 @@ button.voice-orb:active { transform: scale(.97); }
 .attachment-remove { position: absolute; top: 50%; right: .15rem; display: grid; width: 32px; height: 32px; place-items: center; border: 0; border-radius: 50%; background: transparent; color: var(--muted); font-size: 1.15rem; transform: translateY(-50%); }
 .attachment-remove:hover { background: var(--raised); color: var(--ink); }
 
-.turn-frame { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .45rem; }
-.turn-frame img { display: block; width: 6rem; aspect-ratio: 4 / 3; border-radius: .55rem; object-fit: cover; background: var(--raised); }
-/* Captions keep to the words; the transcript shows each frame. */
-.stage[data-in-call] .turn-frame { display: none; }
+.turn-frame { display: grid; grid-template-columns: auto 1fr; width: fit-content; max-width: 100%; align-items: center; gap: .25rem .68rem; margin-top: .8rem; }
+.turn-frame .inspect-frame { grid-row: span 2; background: var(--bg); border: 1px solid var(--line); border-radius: .4rem; padding: 0; overflow: hidden; cursor: zoom-in; }
+.turn-frame img { display: block; width: 6.8rem; height: 4.2rem; object-fit: contain; background: var(--raised); }
+.turn-frame small { color: var(--muted); font-size: .79rem; }
+.turn-frame .share-library { justify-self: start; min-height: 27px; }
+#frame-viewer { max-width: min(94vw, 75rem); border: 1px solid var(--line); border-radius: .8rem; background: var(--bg); color: var(--ink); padding: .9rem; }
+#frame-viewer form { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: .8rem; }
+#frame-viewer button { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: .4rem; padding: .4rem .8rem; }
+#frame-viewer img { max-width: 100%; max-height: 75dvh; object-fit: contain; display: block; }
+#frame-viewer::backdrop { background: var(--backdrop); }
 .share-library { min-height: 32px; padding: .25rem .7rem; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink); font-size: .76rem; font-weight: 600; }
 .share-library:hover:not(:disabled) { background: var(--raised); }
 .share-library:disabled { color: var(--muted); cursor: default; }

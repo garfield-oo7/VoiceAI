@@ -38,7 +38,7 @@ try {
   navigator.mediaDevices?.setCaptureHandleConfig?.({ handle: screenHandle, permittedOrigins: [location.origin] });
 } catch { /* Embedded pages can lack permission to publish a capture handle. */ }
 // iOS keeps the screenshot picker until app-switch capture is verified on a device.
-const canShareScreen = !ios && typeof navigator.mediaDevices?.getDisplayMedia === "function";
+export const canShareScreen = !ios && typeof navigator.mediaDevices?.getDisplayMedia === "function";
 screenChoice.closest("label").hidden = screenShortcut.hidden = !canShareScreen;
 
 export let camera = null;
@@ -170,8 +170,7 @@ export async function updateCamera(retry = false) {
   camera = preview;
   visualChanges.dispatchEvent(new Event("sourcechange"));
   if (source === "screen") {
-    await openScreen(preview);
-    return;
+    return openScreen(preview);
   }
   if (source === "xiao") {
     showCameraMessage("Waiting for the XIAO camera…");
@@ -300,6 +299,7 @@ async function openScreen(preview) {
     video.classList.remove("is-mirrored");
     refreshScreen(preview);
     visualChanges.dispatchEvent(new CustomEvent("screengranted", { detail: preview }));
+    return preview;
   } catch (error) {
     if (camera !== preview) return;
     preview.frames?.abort();
@@ -441,17 +441,18 @@ export function releaseCamera() {
   captureChanged();
 }
 
-screenShortcut.addEventListener("click", () => {
+export function chooseScreen() {
   screenChoice.checked = true;
-  startCamera();
-});
+  cameraRequested = true;
+  return updateCamera(true);
+}
 export function stopCapture() {
   if (camera?.source === "screen") return stopScreen();
   cameraRequested = false;
   void updateCamera();
 }
 document.querySelector("#stop-capture").addEventListener("click", stopCapture);
-document.querySelector("#stop-screen").addEventListener("click", stopScreen);
+document.querySelector("#stop-screen").addEventListener("click", stopCapture);
 cameraStart.addEventListener("click", startCamera);
 cameraToggle.addEventListener("click", () => {
   if (camera?.source === "screen") return stopScreen();
