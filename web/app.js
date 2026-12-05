@@ -176,11 +176,39 @@ if (selectedSession() && !history.state?.sidekickConversation) {
   history.replaceState(null, "", "#chat");
   history.pushState({ sidekickConversation: true }, "", destination);
 }
-window.addEventListener("hashchange", () => {
+const settings = document.querySelector("#settings");
+const settingsLink = document.querySelector("#settings-link");
+settingsLink.addEventListener("click", () => setSidebar(false));
+// Safari asks to close a floating video even for a same-page anchor navigation.
+for (const link of document.querySelectorAll('a[href="#settings"], #settings a[href="#chat"]')) {
+  link.addEventListener("click", event => {
+    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (location.hash === link.hash) return;
+    const oldURL = location.href;
+    history.pushState(null, "", link.hash);
+    window.dispatchEvent(new HashChangeEvent("hashchange", { oldURL, newURL: location.href }));
+  });
+}
+function syncRoute() {
+  const open = location.hash === "#settings";
+  if (open || !settings.hidden) {
+    settings.hidden = !open;
+    chat.hidden = open || location.hash === "#library";
+    setSidebar(false);
+    if (open) {
+      settingsLink.setAttribute("aria-current", "page");
+      document.querySelector("#settings-title").focus({ preventScroll: true });
+    } else {
+      settingsLink.removeAttribute("aria-current");
+      if (location.hash === "#chat") message.focus({ preventScroll: true });
+    }
+  }
   if (selectedSession()) history.replaceState({ sidekickConversation: true }, "");
   syncHistoryView();
-});
-syncHistoryView();
+}
+window.addEventListener("hashchange", syncRoute);
+syncRoute();
 
 void updateCamera();
 void refreshSoundOutputs();

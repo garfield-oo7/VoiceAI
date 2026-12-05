@@ -274,7 +274,7 @@ h1, h2, h3, p { margin: 0; }
 .call-sharing button, .screenshot-picker, .screen-chip button { display: inline-flex; align-items: center; min-height: 36px; padding: .35rem .75rem; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink); font: inherit; cursor: pointer; }
 .screenshot-picker:focus-within { outline: 2px solid var(--mint); outline-offset: 2px; }
 #screenshot-status { color: var(--muted); }
-.screen-chip { position: fixed; z-index: 5; top: max(.45rem, env(safe-area-inset-top)); right: max(.65rem, env(safe-area-inset-right)); max-width: calc(100% - 1.3rem); display: flex; align-items: center; gap: .5rem; padding: .2rem .2rem .2rem .7rem; border: 1px solid var(--focus-line); border-radius: 1.4rem; background: var(--sidebar); color: var(--ink); font-size: .85rem; }
+.screen-chip { position: fixed; z-index: 5; bottom: max(.65rem, env(safe-area-inset-bottom)); right: max(.65rem, env(safe-area-inset-right)); max-width: calc(100% - 1.3rem); display: flex; align-items: center; gap: .5rem; padding: .2rem .2rem .2rem .7rem; border: 1px solid var(--focus-line); border-radius: 1.4rem; background: var(--sidebar); color: var(--ink); font-size: .85rem; }
 .screen-chip button { font-weight: 650; }
 
 .camera-device, .sound-picker { min-height: 36px; padding: .32rem .55rem; border: 1px solid var(--line); border-radius: .65rem; background: var(--sidebar); color: var(--ink); font-size: .78rem; }
@@ -672,3 +672,22 @@ button.voice-orb:active { transform: scale(.97); }
 
 .talk-controls { display: flex; flex-wrap: wrap; gap: .3rem .7rem; align-items: center; font-size: .85rem; }
 #talk-options button { width: auto; white-space: nowrap; }
+
+.capture-status { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .6rem; margin-bottom: .35rem; font-size: .85rem; overflow-wrap: anywhere; }
+#capture-source { font-weight: 600; }
+#capture-hint { color: var(--muted); }
+#stop-capture { padding: .3rem .65rem; border: 1px solid var(--line); border-radius: 1rem; background: var(--surface); color: var(--ink); }
+#mic-settings { color: var(--ink); }
+body:has(#chat:not([hidden]) #past-chat[hidden]) .screen-chip { display: none; }
+
+#float-status { padding: .38rem .85rem; border: 0; border-radius: 1rem; background: var(--mint); color: var(--send-ink); font-weight: 650; }
+.floating-status-video { position: fixed; left: 0; top: 0; width: 480px; height: 270px; max-width: none; opacity: 0; pointer-events: none; }
+
+.audio-settings { max-width: 31rem; color: var(--ink); }
+.audio-settings > .voice-tiers { width: fit-content; }
+.audio-settings .voice-tiers button { width: auto; white-space: nowrap; }
+.audio-settings .shortcut-settings { margin-block: 1.25rem; }
+.audio-settings .interrupt-setting { font-size: .95rem; }
+#interrupt-help { color: var(--muted); font-size: .85rem; margin: .3rem 0 1.4rem; }
+
+.camera-panel:has(input[value="screen"]:checked) .viewfinder video { object-fit: contain; }

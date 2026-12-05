@@ -151,6 +151,7 @@ function sendFrame(call, turn) {
   } else {
     call.screenItem.clear();
     if (frame.image) sent = sendConversationItem(call, "user", [{ type: ITEM.image, image_url: frame.image }]);
+    if (sent) call.questionVisual = { kind: "sent", turnId: turn.id, image: frame.image };
   }
   if (sent) {
     flashShutter();

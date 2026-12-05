@@ -22,7 +22,7 @@ The clip-on camera is a Seeed XIAO ESP32-S3 Sense on a power bank. It posts a ph
 
 Voice is the home screen. Tap the orb or the mic and Sidekick talks back through OpenAI Realtime over WebRTC. Typed messages are spoken too.
 
-It listens with semantic voice detection at low eagerness, plus noise reduction, so filler and room noise do not start a reply. The microphone mutes while Sidekick is speaking, which keeps the laptop from answering itself. With earphones, turn on **Let me interrupt** and you can talk over it. If the browser blocks autoplay, tap **Tap to hear Sidekick**. On a laptop, pick speakers or headphones under **Sound output**. On a phone, audio follows the connected earphones.
+It listens with semantic voice detection at low eagerness, plus noise reduction, so filler and room noise do not start a reply. The microphone mutes while Sidekick is speaking, which keeps the laptop from answering itself. To talk over a reply, wear earphones and turn on **Let me interrupt** in **Settings**. In Hands-free, you can also tap the orb to stop a reply. If the browser blocks autoplay, tap **Tap to hear Sidekick**. On a laptop, pick speakers or headphones in **Settings** under **Sound output**. On a phone, audio follows the connected earphones.
 
 Open **Marin · Best** in the composer. The choice applies the next time you start.
 
@@ -32,7 +32,10 @@ Open **Marin · Best** in the composer. The choice applies the next time you sta
 | Language | Auto, English, 中文, Bahasa Melayu, தமிழ் |
 | Model | Best (`gpt-realtime-2.1`, the default) or Fast (`gpt-realtime-2.1-mini`) |
 | Pace | Relaxed (0.85×) or Normal |
-| Microphone | Hands-free (M toggles mute), or push to talk (hold Space, the mic button, or the orb). In voice settings, change either key or choose Tap to start and tap again to send. Shortcuts work in the focused window and leave text fields and other controls alone. |
+
+Choose **Hands-free** or **Push to talk** above the composer or in **Settings**. In Hands-free, press M to mute. For push to talk, hold Space, the mic button, or the orb. To change a shortcut, open **Settings**, select its key, then press and release the new key. **Reset** restores its default. On the local app you can also choose **Tap** to start and tap again to send. The Site uses **Hold**. Shortcuts work in the focused window.
+
+The capture status above the composer names the camera or shared window and shows when the mic is paused. Use **Float status** on Safari or **Pin Sidekick** on supported desktops to keep the status in view in another app.
 
 `get_weather` fetches the live NEA two-hour forecast for a Singapore area. `save_memory` files the current photo, a title, and a caption in the scrapbook, and the server keeps a copy.
 

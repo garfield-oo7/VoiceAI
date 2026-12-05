@@ -78,6 +78,7 @@ class Peer extends EventTarget {
       close() { this.readyState = "closed"; },
     };
   }
+  async getStats() { return new Map(); }
   async createOffer() { return { sdp: "initial SDP" }; }
   async setLocalDescription() { this.localDescription = { sdp: "gathered SDP" }; }
   async setRemoteDescription({ sdp }) {
@@ -133,7 +134,7 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage() });
   Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: storage() });
   let toggle;
-  element("#allow-interrupt").before = label => { toggle = label.children[0]; };
+  element("#cues").before = label => { toggle = label.children[0]; };
   let principal = "owner";
   let delayGrant;
   const offers = [];
@@ -293,6 +294,9 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
       return events;
     }
     frame("FIRST");
+    element("#phone-camera").dispatchEvent(new Event("loadeddata"));
+    assert.equal(element("#capture-source").textContent, "Sidekick is looking at: First window");
+    assert.equal(element("#capture-hint").hidden, false);
     const first = await ask();
     assert.equal(first.find(e => e.item?.content[0]?.type === "input_image").item.content[0].image_url, image());
     assert.match(caption(), /snapshot sent/i);
@@ -326,9 +330,32 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
       assert.equal(caption(), "No picture for this question");
       assert.equal(panel.hidden, false);
     });
-    camera.stopScreen();
+    track.dispatchEvent(new Event("ended"));
+    assert.match(element("#capture-source").textContent, /can't see anything.*sharing ended/i);
     assert.ok(panel.hidden);
     assert.equal(image(), undefined);
+  });
+  await t.test("unplugging the camera clears the current thumbnail and keeps the transcript image", async t => {
+    t.after(() => { call.stopCall(); camera.stopCapture(); });
+    element('input[name="camera"]:checked').value = "phone";
+    camera.startCamera();
+    await until(() => camera.camera?.stream && !element("#phone-camera").hidden);
+    Object.assign(element("#phone-camera"), { readyState: 2, videoWidth: 40, videoHeight: 40, pixels: "CAMERA" });
+    await call.startCall();
+    const active = transport.currentCall;
+    const row = new Element();
+    row.querySelector = selector => row.children.find(child => "." + child.className === selector);
+    call.sendTyped(active, store.recordTurn(active.conversation, "user", "What do you see?"), row);
+    const panel = element("#question-visual");
+    const jpeg = "data:image/jpeg;base64,CAMERA";
+    assert.equal(panel.querySelector("img").src, jpeg);
+    const [track] = camera.camera.stream.getVideoTracks();
+    track.readyState = "ended";
+    track.dispatchEvent(new Event("ended"));
+    assert.match(element("#capture-source").textContent, /camera disconnected/i);
+    assert.ok(panel.hidden);
+    assert.equal(panel.querySelector("img").src, undefined);
+    assert.equal(row.querySelector(".turn-frame").children[0].src, jpeg);
   });
   await t.test("Start voice requests the orb once for an existing share in the click handler", async t => {
     t.after(() => call.stopCall());
@@ -353,6 +380,42 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     assert.equal(pipRequests, before + 2);
     assert.equal(element("#pin-sidekick").hidden, false);
   });
+  for (const targetMode of ["Push to talk", "Hands-free"]) {
+    const toHandsFree = targetMode === "Hands-free";
+    await t.test(`a fresh orb tap stops playback when switching to ${targetMode}`, async t => {
+      const [handsFree, ptt] = element("#talk-options").children;
+      (toHandsFree ? ptt : handsFree).dispatchEvent(new Event("click"));
+      t.after(() => call.stopCall());
+      t.after(() => { element("#allow-interrupt").checked = false; });
+      element("#allow-interrupt").checked = true;
+      await call.startCall();
+      const active = transport.currentCall;
+      const peer = active.peer;
+      const { EVENT } = transport;
+      call.sendTyped(active, store.recordTurn(active.conversation, "user", "Tell me a story."), new Element());
+      peer.event({ type: EVENT.responseCreated, response: { id: "speaking" } });
+      peer.event({ type: EVENT.playbackStarted, response_id: "speaking" });
+      peer.event({ type: EVENT.speechStarted, item_id: "overlap" });
+      const orb = element("#voice-orb");
+      const down = () => orb.dispatchEvent(Object.assign(new Event("pointerdown"), { button: 0, isPrimary: true, pointerId: 1 }));
+      const click = () => orb.dispatchEvent(Object.assign(new Event("click"), { detail: 1 }));
+      const cancels = () => peer.channel.sent.filter(event => event.type === EVENT.cancelResponse);
+      if (!toHandsFree) assert.equal(orb.getAttribute("aria-label"), "Stop Sidekick");
+      down();
+      (toHandsFree ? handsFree : ptt).dispatchEvent(new Event("click"));
+      assert.equal(orb.getAttribute("aria-label"), "Stop Sidekick");
+      click();
+      assert.equal(cancels().length, 0);
+      assert.equal(peer.mic.enabled, false);
+      down();
+      click();
+      assert.deepEqual(cancels().map(event => event.response_id), ["speaking"]);
+      assert.equal(peer.channel.sent.filter(event => event.type === EVENT.clearPlayback).length, 1);
+      assert.equal(transport.speaker.muted, true);
+      assert.equal(peer.mic.enabled, false);
+      assert.equal(transport.currentCall, active);
+    });
+  }
   await t.test("pointer mode selection focuses the talk control and keyboard selection keeps focus", () => {
     const [handsFree, ptt] = element("#talk-options").children;
     ptt.focus();
@@ -361,6 +424,20 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
     handsFree.focus();
     handsFree.dispatchEvent(Object.assign(new Event("click"), { detail: 0 }));
     assert.ok(document.activeElement === handsFree, "keyboard selection should keep focus on the mode button");
+  });
+  await t.test("Settings records and resets a push-to-talk key and shares its mode with the stage", () => {
+    const recorder = element("#talk-key");
+    recorder.dispatchEvent(new Event("click"));
+    for (const type of ["keydown", "keyup"]) recorder.dispatchEvent(Object.assign(new Event(type), { code: "F8", key: "F8" }));
+    assert.equal(recorder.textContent, "F8");
+    element("#talk-key-reset").dispatchEvent(new Event("click"));
+    assert.equal(recorder.textContent, "Space");
+    const [handsFree, ptt] = element("#settings-talk-mode").children;
+    ptt.dispatchEvent(new Event("click"));
+    assert.equal(element("#talk-options").children[1].getAttribute("aria-pressed"), "true");
+    handsFree.dispatchEvent(new Event("click"));
+    recorder.dispatchEvent(new Event("click"));
+    for (const type of ["keydown", "keyup"]) recorder.dispatchEvent(Object.assign(new Event(type), { code: "KeyK", key: "k" }));
   });
   // Same synced frontend, same browser storage, authenticated as a Site visitor.
   principal = "visitor";
@@ -450,7 +527,7 @@ test("camera switch drains Live, queues typing, silently replays both ways and p
   const siteSettings = await import("../site/public/settings.js");
   await siteAuth.gate();
   const inserted = [];
-  element("#allow-interrupt").before = label => inserted.push(label);
+  element("#cues").before = label => inserted.push(label);
   siteSettings.connectSettings({ changed() {} });
   assert.equal(siteSettings.voiceShortcuts.mode, "hold");
   assert.equal(siteSettings.voiceShortcuts.talk.code, "KeyK");

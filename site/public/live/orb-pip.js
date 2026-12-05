@@ -83,7 +83,7 @@ export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachTa
     <div class="talk-hint" hidden></div>
     <ol class="captions" aria-label="Conversation" tabindex="0"></ol>
     <aside class="screen-context" aria-label="Screen context">
-    <div class="sharing" hidden><span role="status"></span><button type="button">Stop sharing</button></div>
+    <div class="sharing"><span role="status"></span><button type="button">Stop sharing</button></div>
     <div class="question-visual" hidden><img alt="Snapshot used for your question"><span role="status"></span></div>
     </aside>
     <form><textarea rows="1" aria-label="Message" placeholder="Ask Sidekick"></textarea><button type="submit">Send</button></form>
@@ -100,18 +100,13 @@ export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachTa
   signal.addEventListener("abort", attachVoiceKeys(win), { once: true });
   attachComposer(root.querySelector("form"), signal);
 
-  const chip = document.querySelector("#screen-chip");
   const sharing = root.querySelector(".sharing");
-  const sharingStatus = sharing.querySelector("span");
   function syncPage() {
     doc.documentElement.dataset.theme = document.documentElement.dataset.theme;
-    sharing.hidden = chip.hidden;
-    const text = chip.dataset.source || chip.querySelector("[role=status]").textContent;
-    if (sharingStatus.textContent !== text) sharingStatus.textContent = text;
+
   }
   const observer = new MutationObserver(syncPage);
   observer.observe(document.documentElement, { attributeFilter: ["data-theme"] });
-  observer.observe(chip, { subtree: true, attributeFilter: ["hidden"], childList: true });
   const transcript = document.querySelector("#transcript");
   const captions = root.querySelector(".captions");
   function syncCaptions() {
@@ -139,5 +134,5 @@ export function mountOrbView(win, signal, { attachVoiceKeys, attachOrb, attachTa
   syncCaptions();
   signal.addEventListener("abort", () => observer.disconnect(), { once: true });
   syncPage();
-  return { root, orb, mute, hint: root.querySelector(".talk-hint"), visual: root.querySelector(".question-visual"), mic: root.querySelector(".mic-status"), status: root.querySelector("header [role=status]") };
+  return { root, orb, mute, sharing, hint: root.querySelector(".talk-hint"), visual: root.querySelector(".question-visual"), mic: root.querySelector(".mic-status"), status: root.querySelector("header [role=status]") };
 }

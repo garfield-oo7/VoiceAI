@@ -47,7 +47,9 @@ export const speaker = document.querySelector("#speaker");
 export const audioUnlock = document.querySelector("#audio-unlock");
 const soundOutput = document.querySelector("#sound-output");
 const soundPicker = document.querySelector("#sound-picker");
-const hasSoundPicker = typeof speaker.setSinkId === "function" && Boolean(navigator.mediaDevices);
+const mobileOutput = navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+  (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+const hasSoundPicker = !mobileOutput && typeof speaker.setSinkId === "function" && Boolean(navigator.mediaDevices);
 
 /** The live call, or null. Only live/call.js sets it. */
 export let currentCall = null;

@@ -12,6 +12,8 @@ const BOOK_STAGES = {
 };
 
 const chat = document.querySelector("#chat");
+const settingsPanel = document.querySelector("#settings");
+const settingsMenu = document.querySelector("#settings-menu");
 const library = document.querySelector("#library");
 const message = document.querySelector("#message");
 const cameraScreen = document.querySelector("#camera-screen");
@@ -379,7 +381,7 @@ function sessionDate(session) {
 
 export function showChat() {
   if (selectedSession()) history.back();
-  else if (location.hash === "#library" || location.hash.startsWith("#chat/")) location.hash = "chat";
+  else if (["#library", "#settings"].includes(location.hash) || location.hash.startsWith("#chat/")) location.hash = "chat";
 }
 
 async function deleteSession(session) {
@@ -421,7 +423,7 @@ export function renderHistory() {
     entry.className = "history-select";
     const isActive = activeConversation === session;
     const isLive = currentCall?.conversation === session;
-    if (selected === session || (isActive && !selected && location.hash !== "#library")) {
+    if (selected === session || (isActive && !selected && !["#library", "#settings"].includes(location.hash))) {
       entry.setAttribute("aria-current", "page");
     }
     const label = document.createElement("span");
@@ -446,7 +448,7 @@ export function renderHistory() {
         history.replaceState(history.state, "", sessionHash(session));
         syncHistoryView();
       } else {
-        if (location.hash === "#library") history.pushState(null, "", "#chat");
+        if (["#library", "#settings"].includes(location.hash)) history.pushState(null, "", "#chat");
         location.hash = sessionHash(session);
       }
     });
@@ -466,16 +468,18 @@ export function setSidebar(open) {
   open = open && !desktop.matches;
   sidebar.hidden = !open && !desktop.matches;
   backdrop.hidden = !open;
-  chat.inert = library.inert = open;
+  chat.inert = library.inert = settingsPanel.inert = open;
+  settingsMenu.setAttribute("aria-expanded", String(open));
   openSidebar.setAttribute("aria-expanded", String(open));
   libraryMenu.setAttribute("aria-expanded", String(open));
   pastChatMenu.setAttribute("aria-expanded", String(open));
   if (open) requestAnimationFrame(() => {
     if (!backdrop.hidden) closeSidebar.focus();
   });
-  else if (wasOpen && !desktop.matches) (chat.hidden ? libraryMenu : pastChat.hidden ? openSidebar : pastChatMenu).focus();
+  else if (wasOpen && !desktop.matches) (!settingsPanel.hidden ? settingsMenu : chat.hidden ? libraryMenu : pastChat.hidden ? openSidebar : pastChatMenu).focus();
 }
 
+settingsMenu.addEventListener("click", () => setSidebar(true));
 openSidebar.addEventListener("click", () => setSidebar(true));
 pastChatMenu.addEventListener("click", () => setSidebar(true));
 backToChat.addEventListener("click", showChat);

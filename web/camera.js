@@ -52,6 +52,24 @@ function updateVisualSource() {
   visualActive = active;
   visualChanges.dispatchEvent(new Event("change"));
 }
+/** The source ready for the next question, or the reason a frame is unavailable. */
+export function captureStatus() {
+  if (!camera?.source) return { reason: camera?.ended || "" };
+  if (camera.pause || cameraMessage.textContent) return { reason: camera.pause || cameraMessage.textContent };
+  if (camera.source === "xiao") {
+    if (camera.hasImage && camera.ageMs <= XIAO_STALE_MS) return { name: "XIAO camera" };
+    return { reason: "Waiting for a fresh XIAO image." };
+  }
+  const track = camera.stream?.getVideoTracks()[0];
+  if (track?.muted) return { reason: "Capture paused." };
+  if (track?.readyState !== "live" || video.readyState < 2) return { reason: "Waiting for a picture." };
+  return { name: camera.label || track.label || "Device camera" };
+}
+
+function captureChanged() {
+  visualChanges.dispatchEvent(new Event("status"));
+}
+video.addEventListener("loadeddata", captureChanged);
 let cameraAccessGranted = false;
 let cameraDeviceId = "";
 let preferredFacing = "";
@@ -66,7 +84,7 @@ export function showCameraMessage(message, canStart = false) {
   const enabled = demo || cameraRequested;
   cameraPanel.hidden = !enabled;
   cameraToggle.setAttribute("aria-pressed", String(enabled));
-  const stopLabel = camera?.source === "screen" ? "Stop sharing your screen" : "Turn off camera";
+  const stopLabel = camera?.failed ? "Close preview" : camera?.opening ? "Cancel capture" : camera?.source === "screen" ? "Stop sharing your screen" : "Turn off camera";
   cameraToggle.setAttribute("aria-label", enabled ? stopLabel : "Turn on camera");
   cameraToggle.title = cameraToggle.getAttribute("aria-label");
   cameraToggle.disabled = demo;
@@ -76,6 +94,7 @@ export function showCameraMessage(message, canStart = false) {
   flipCamera.disabled = demo || Boolean(message) || (!mobileCamera && cameraDevice.options.length < 3);
   renderSeeing();
   updateVisualSource();
+  captureChanged();
 }
 
 /** The "Sidekick can see" badge on the preview: shown while a picture is there to send, with its source and age. */
@@ -176,10 +195,15 @@ export async function updateCamera(retry = false) {
     preview.stream = stream;
     cameraAccessGranted = true;
     const track = stream.getVideoTracks()[0];
+    for (const type of ["mute", "unmute"]) track.addEventListener(type, () => {
+      if (camera === preview) visualChanges.dispatchEvent(new Event("sourcechange"));
+      captureChanged();
+    });
     track.addEventListener("ended", () => {
       if (camera !== preview) return;
       preview.opening = false;
       preview.failed = true;
+      visualChanges.dispatchEvent(new Event("sourcechange"));
       showCameraMessage("Camera disconnected. Tap to retry.", true);
     });
     const facing = track.getSettings().facingMode;
@@ -243,6 +267,7 @@ function refreshScreen(preview, switched = false) {
   video.replaceWith(fresh);
   video.srcObject = null;
   video = fresh;
+  video.addEventListener("loadeddata", captureChanged);
   video.hidden = Boolean(pause);
   if (!pause) {
     video.srcObject = preview.stream;
@@ -267,15 +292,15 @@ async function openScreen(preview) {
     preview.stream = stream;
     const [track] = stream.getVideoTracks();
     preview.track = track;
-    if (!track || track.readyState === "ended") return stopScreen();
-    track.addEventListener("ended", () => { if (camera === preview) stopScreen(); });
+    if (!track || track.readyState === "ended") return stopScreen(true);
+    track.addEventListener("ended", () => { if (camera === preview) stopScreen(true); });
     track.addEventListener("mute", () => refreshScreen(preview));
     track.addEventListener("unmute", () => refreshScreen(preview));
     track.addEventListener("capturehandlechange", () => refreshScreen(preview, true));
     video.classList.remove("is-mirrored");
     refreshScreen(preview);
     visualChanges.dispatchEvent(new CustomEvent("screengranted", { detail: preview }));
-  } catch {
+  } catch (error) {
     if (camera !== preview) return;
     preview.frames?.abort();
     stopTracks(preview.stream);
@@ -284,15 +309,19 @@ async function openScreen(preview) {
     preview.track = null;
     preview.opening = false;
     preview.failed = true;
-    showCameraMessage("Screen sharing didn’t start. Choose a screen or share a screenshot.", true);
+    showCameraMessage(error.name === "NotAllowedError" ? "Screen sharing was cancelled or denied." : "Screen sharing didn’t start. Try again.", true);
   }
 }
 
-export function stopScreen() {
+export function stopScreen(ended = false) {
   if (camera?.source !== "screen") return;
   cameraRequested = false;
   document.querySelector('input[name="camera"][value="phone"]').checked = true;
   void updateCamera();
+  if (ended === true) {
+    camera.ended = "Screen sharing ended.";
+    captureChanged();
+  }
 }
 
 export function screenFrameSignal() {
@@ -381,7 +410,7 @@ function pollImage(preview) {
 }
 
 export function captureFrame(maxImageLength = Infinity) {
-  if (!camera || camera.source === "screen") return null;
+  if (camera?.source === "screen" || !captureStatus().name) return null;
   const isPhone = camera.source === "phone";
   const source = isPhone ? video : image;
   const width = isPhone ? video.videoWidth : image.naturalWidth;
@@ -409,12 +438,19 @@ export function releaseCamera() {
   stopTracks(camera?.stream);
   camera = null;
   updateVisualSource();
+  captureChanged();
 }
 
 screenShortcut.addEventListener("click", () => {
   screenChoice.checked = true;
   startCamera();
 });
+export function stopCapture() {
+  if (camera?.source === "screen") return stopScreen();
+  cameraRequested = false;
+  void updateCamera();
+}
+document.querySelector("#stop-capture").addEventListener("click", stopCapture);
 document.querySelector("#stop-screen").addEventListener("click", stopScreen);
 cameraStart.addEventListener("click", startCamera);
 cameraToggle.addEventListener("click", () => {
